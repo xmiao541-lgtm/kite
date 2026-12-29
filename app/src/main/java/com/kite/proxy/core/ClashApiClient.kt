@@ -162,10 +162,10 @@ class ClashApiClient(private val port: Int, private val secret: String) {
     fun fetchThroughTun(url: String, timeoutMs: Int = 8000): Pair<Int?, String?> {
         return try {
             val c = client.newBuilder()
-                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .callTimeout(timeoutMs + 2000L, TimeUnit.MILLISECONDS)
-                .proxy(okhttp3.Proxy.NO_PROXY)
+                .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .callTimeout((timeoutMs + 2000).toLong(), TimeUnit.MILLISECONDS)
+                .proxy(java.net.Proxy.NO_PROXY)
                 .build()
             val request = Request.Builder().url(url).build()
             c.newCall(request).execute().use { response ->

@@ -151,7 +151,7 @@ object ConfigBuilder {
         val realNodes = mutableListOf<String>()
         val proxiesRaw = root["proxies"] as? List<*>
         if (proxiesRaw != null) {
-            val fake = mutableSetOf<String>()
+            val fake: MutableSet<String> = LinkedHashSet()
             val kept = mutableListOf<Any?>()
             for (p in proxiesRaw) {
                 val pm = p as? Map<*, *> ?: continue
@@ -179,7 +179,7 @@ object ConfigBuilder {
             val groupNames = groupsRaw.mapNotNull { (it as? Map<*, *>)?.get("name") as? String }.toSet()
             val valid = realNodes.toSet() + groupNames + builtinTargets
             val cleanedGroups = groupsRaw.map { g ->
-                val gm = g as? MutableMap<*, *> ?: return@map g
+                val gm = g as? MutableMap<String, Any?> ?: return@map g
                 val list = gm["proxies"] as? List<*> ?: return@map g
                 val cleaned = list.filter { it !is String || it in valid }
                 if (cleaned.size != list.size) {
@@ -193,7 +193,7 @@ object ConfigBuilder {
             }
             // 自动测速/故障转移组若被清空，补回全部真实节点
             val fixed = cleanedGroups.map { g ->
-                val gm = g as? MutableMap<*, *> ?: return@map g
+                val gm = g as? MutableMap<String, Any?> ?: return@map g
                 val type = (gm["type"] as? String ?: "").lowercase()
                 if (type == "url-test" || type == "fallback") {
                     val list = gm["proxies"] as? List<*>
@@ -267,14 +267,14 @@ object ConfigBuilder {
         val existing = groups.mapNotNull { (it as? Map<*, *>)?.get("name") as? String }.toMutableSet()
         val builtin = setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "GLOBAL", "COMPATIBLE")
 
-        val referenced = LinkedHashSet<String>()
+        val referenced: MutableSet<String> = LinkedHashSet()
         for (r in rules) {
             val line = r as? String ?: continue
             val parts = line.split(",")
             if (parts.size < 2) continue
             val target = parts.last().trim()
             if (target.isEmpty() || target in builtin) continue
-            referenced += target
+            referenced.add(target)
         }
 
         val missing = referenced.filterNot { it in existing }
@@ -318,17 +318,16 @@ object ConfigBuilder {
         )
         var touched = 0
         val newGroups = groups.map { g ->
-            val gm = g as? MutableMap<*, *> ?: return@map g
+            val gm = g as? MutableMap<String, Any?> ?: return@map g
             val url = gm["url"] as? String
             if (url != null && url.isNotBlank()) {
                 val low = url.lowercase()
+                // 这些探测地址在国内直连必超时，统一换成百度
                 val bad = low.contains("gstatic.com") || low.contains("cloudflare.com") ||
                     low.contains("generate_204") || low.contains("captive.apple") ||
                     low.contains("cp.cloudflare")
-                if (bad) {
-                    // 选一个订阅里节点服务器区域更可能通的；这里统一用 baidu，最稳
-                    val pick = if (low.contains("gstatic")) "http://www.baidu.com" else url
-                    gm["url"] = pick
+                if (bad && gm["url"] != "http://www.baidu.com") {
+                    gm["url"] = "http://www.baidu.com"
                     touched++
                 }
             }
