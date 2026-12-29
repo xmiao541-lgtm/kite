@@ -52,7 +52,12 @@ class KiteVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pfd: ParcelFileDescriptor? = null
+
+    /** 已连接（控制面就绪） */
     private var running = false
+
+    /** Go 内核已启动（即使还没连上控制面也要在停止时关掉它） */
+    private var kernelStarted = false
     private var connecting = false
 
     override fun onCreate() {
@@ -96,6 +101,12 @@ class KiteVpnService : VpnService() {
     private suspend fun connect() {
         VpnController.update(VpnState.Connecting)
 
+        // 0. 清理可能残留的内核状态（上次连接失败/异常退出时）
+        try {
+            MihomoEngine.stop()
+        } catch (_: Throwable) {
+        }
+
         val sourceFile = File(filesDir, "probe-source.yaml")
         if (!sourceFile.exists()) {
             error("还没有配置：请先在首页粘贴 Clash YAML 或订阅链接")
@@ -124,20 +135,21 @@ class KiteVpnService : VpnService() {
         val runtime = ConfigBuilder.build(source, fd, home.absolutePath)
         FileLogger.i("vpn", "配置已生成：${runtime.configPath}（控制端口 ${runtime.port}）")
 
-        // 3. 启动内核（JNI 阻塞调用，直到 ApplyConfig 完成）
+        // 3. 启动内核（JNI 阻塞调用，直到 ApplyConfig 完成；首次启动可能要下载 Geo 数据）
         MihomoEngine.start(home.absolutePath, runtime.configPath)
-        FileLogger.i("vpn", "mihomo 已启动，开始探测 /version")
+        kernelStarted = true
+        FileLogger.i("vpn", "mihomo 已启动，开始探测 /version（最多 10 秒）")
 
-        // 4. 等控制面就绪（最多 5 秒）
+        // 4. 等控制面就绪（最多 10 秒）
         val api = ClashApiClient(runtime.port, runtime.secret)
         var version: String? = null
-        for (i in 0 until 25) {
+        for (i in 0 until 50) {
             version = api.version()
             if (version != null) break
             delay(200)
         }
         if (version == null) {
-            error("内核启动超时：5 秒内控制面未就绪，请查看日志（files/mihomo/logs/core.log）")
+            error("内核启动超时：10 秒内控制面未就绪，请查看日志（files/mihomo/logs/core.log）")
         }
 
         running = true
@@ -152,13 +164,14 @@ class KiteVpnService : VpnService() {
 
     /** 幂等：内核 stop → 关闭 TUN fd → 移除通知。 */
     private fun doStop() {
-        if (running) {
+        if (kernelStarted || running) {
             try {
                 MihomoEngine.stop()
                 FileLogger.i("vpn", "内核已停止")
             } catch (t: Throwable) {
                 FileLogger.e("vpn", "停止内核失败", t)
             }
+            kernelStarted = false
         }
         running = false
         try {

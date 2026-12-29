@@ -11,7 +11,9 @@ import (
 	"sync"
 
 	"github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/hub/route"
 	"github.com/metacubex/mihomo/log"
 )
 
@@ -52,7 +54,10 @@ func Start(homeDir, configPath string) error {
 	if err != nil {
 		return fmt.Errorf("解析配置失败: %w", err)
 	}
-	executor.ApplyConfig(cfg, true)
+	// 必须走 hub.ApplyConfig：它会先 applyRoute 启动 ExternalController（REST API），
+	// 再调 executor.ApplyConfig 启动 TUN / DNS / 规则。
+	// 直接调 executor.ApplyConfig 不会启动控制面（mihomo v1.19 的行为）。
+	hub.ApplyConfig(cfg)
 	running = true
 	return nil
 }
@@ -64,6 +69,8 @@ func Stop() {
 	if !running {
 		return
 	}
+	// 关闭控制面 HTTP 服务：空地址会让 route.start 关掉已有 server
+	route.ReCreateServer(&route.Config{})
 	executor.Shutdown()
 	running = false
 	if logger != nil {
