@@ -138,6 +138,31 @@ class ClashApiClient(private val port: Int, private val secret: String) {
         }
     }
 
+    /** GET /group/{name}/delay 一次测组内全部成员，返回 节点名→延迟（0=不通） */
+    fun groupDelay(name: String, timeoutMs: Int = 6000): Map<String, Int>? {
+        return try {
+            val url = "http://127.0.0.1:$port/group/".toHttpUrl().newBuilder()
+                .addPathSegment(name)
+                .addPathSegment("delay")
+                .addQueryParameter("url", "http://www.gstatic.com/generate_204")
+                .addQueryParameter("timeout", timeoutMs.toString())
+                .build()
+            val request = Request.Builder().url(url)
+                .header("Authorization", "Bearer $secret").build()
+            val slowClient = client.newBuilder()
+                .readTimeout(timeoutMs + 5000L, TimeUnit.MILLISECONDS).build()
+            slowClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) return null
+                val obj = JSONObject(body)
+                obj.keys().asSequence().associateWith { obj.optInt(it, 0) }
+            }
+        } catch (t: Throwable) {
+            FileLogger.w("api", "GET /group/$name/delay 异常：${t.javaClass.simpleName}: ${t.message}")
+            null
+        }
+    }
+
     /**
      * PUT /proxies/{name} 切换某个 select 组当前选中的节点/子组。
      *

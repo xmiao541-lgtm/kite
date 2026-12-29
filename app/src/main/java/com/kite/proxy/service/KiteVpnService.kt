@@ -277,6 +277,25 @@ class KiteVpnService : VpnService() {
                 FileLogger.w("diag", "没有找到可测速的出口节点")
             }
 
+            // ---------- 节点存活普查 ----------
+            // 分组测速只测当前出口，分不清"个别节点死"还是"全部节点死"。
+            // 对自动组做一次全成员测速，日志里看活节点数量与协议分布。
+            val censusGroup = pickable.firstOrNull()
+            if (censusGroup != null) {
+                val results = api.groupDelay(censusGroup)
+                if (results == null) {
+                    FileLogger.w("diag", "节点普查失败（group delay 接口无响应）")
+                } else {
+                    val alive = results.filter { it.value > 0 }.entries.sortedBy { it.value }
+                    FileLogger.i(
+                        "diag",
+                        "节点普查「$censusGroup」：${alive.size}/${results.size} 存活" +
+                            if (alive.isEmpty()) "" else "，最快 " + alive.take(5)
+                                .joinToString("、") { "${it.key} ${it.value}ms" }
+                    )
+                }
+            }
+
             // ---------- TUN 数据面自检（v0.1.14） ----------
             // 控制面测速通过 ≠ 用户流量能出去：分组测速走的是内核自己的出站 socket，
             // 不经过 TUN。这里直接把用户真实会访问的域名交给内核做一次"按规则分流"的
