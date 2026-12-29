@@ -1,0 +1,21 @@
+# 阶段 0 探针配置示例（请把节点换成你自己的）
+# 用法：打开 Kite，把下面整段粘贴到输入框，点"保存并连接"。
+# 注意：这是一个不含 GEOIP/GEOSITE 规则的最小配置，不需要下载 Geo 数据，最适合验证链路。
+
+proxies:
+  - name: "示例节点-请替换"
+    type: ss
+    server: 203.0.113.10          # 换成你的服务器地址
+    port: 8388
+    cipher: aes-256-gcm
+    password: "replace-me"        # 换成你的密码
+
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "示例节点-请替换"
+      - DIRECT
+
+rules:
+  - MATCH,🚀 节点选择

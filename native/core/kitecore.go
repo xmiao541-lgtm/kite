@@ -1,0 +1,70 @@
+// Package kitecore 是 Kite 对 mihomo 内核的极薄封装。
+//
+// 只做三件事：设置工作目录、加载配置并启动内核、停止内核。
+// TUN 的 fd 不经过这里，而是由 Kotlin 侧写进 config.yaml 的 tun.file-descriptor。
+package kitecore
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/log"
+)
+
+var (
+	mu      sync.Mutex
+	running bool
+)
+
+// Start 加载 configPath 指向的 YAML 并启动 mihomo（含 TUN listener、DNS、规则）。
+// homeDir 是内核工作目录：geo 数据、cache.db、日志都会放在这里。
+// 返回 nil 表示 ApplyConfig 已成功执行；控制面是否就绪由调用方轮询 /version 判断。
+func Start(homeDir, configPath string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if running {
+		return nil
+	}
+
+	absHome, err := filepath.Abs(homeDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(absHome, 0o700); err != nil {
+		return err
+	}
+	constant.SetHomeDir(absHome)
+
+	if l, err := newFileLogger(absHome); err == nil {
+		log.SetLogger(l)
+	}
+	log.SetLevel(log.InfoLevel)
+
+	cfg, err := executor.ParseWithPath(configPath)
+	if err != nil {
+		return fmt.Errorf("解析配置失败: %w", err)
+	}
+	executor.ApplyConfig(cfg, true)
+	running = true
+	return nil
+}
+
+// Stop 停止内核：关闭所有 listener（含 TUN）、断开全部连接。
+func Stop() {
+	mu.Lock()
+	defer mu.Unlock()
+	if !running {
+		return
+	}
+	executor.Shutdown()
+	running = false
+}
+
+// Version 返回 mihomo 版本号，用于就绪探测与"关于"页。
+func Version() string {
+	return constant.Version
+}

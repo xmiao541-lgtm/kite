@@ -1,0 +1,40 @@
+name: Build Core (libclash.aar)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        run: sdkmanager "ndk;27.2.12479018"
+
+      - name: Build libclash.aar
+        run: |
+          set -e
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          gomobile init
+          mkdir -p app/libs
+          cd native/core
+          go mod tidy
+          gomobile bind -v -target=android/arm64 -androidapi 29 \
+            -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+            -o ../../app/libs/libclash.aar .
+          ls -lh ../../app/libs/libclash.aar
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libclash-aar
+          path: app/libs/libclash.aar
