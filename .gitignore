@@ -7,6 +7,7 @@ local.properties
 *.keystore
 signing.properties
 .workbuddy-ai/
+dist/
 .idea/
 *.iml
 .DS_Store

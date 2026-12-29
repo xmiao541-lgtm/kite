@@ -2,7 +2,8 @@
 
 基于 [mihomo](https://github.com/MetaCubeX/mihomo) 的 Android 代理客户端：Kotlin + Jetpack Compose + Material 3，`VpnService` + TUN 全局代理，无需 root。优先适配 arm64 与华为 HarmonyOS 4.2（P70 Pro 实测）。
 
-> 当前进度：**阶段 0（内核连通性验证）**。设计稿见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，构建说明见 [docs/BUILD.md](docs/BUILD.md)。
+> 当前进度：**阶段 0（内核连通性验证）已构建成功**，APK 见 [Releases](https://github.com/xmiao541-lgtm/kite/releases)（`v0.1.1-probe`）。设计稿见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，构建说明见 [docs/BUILD.md](docs/BUILD.md)。
+> 仓库目前是私有的，可在 Settings → General → Danger Zone 改成 Public。
 
 ## 阶段 0 做了什么
 

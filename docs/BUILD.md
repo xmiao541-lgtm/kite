@@ -1,5 +1,11 @@
 # 构建与验证指南（阶段 0）
 
+> **阶段 0 已构建成功（2026-12-29）**：仓库 https://github.com/xmiao541-lgtm/kite （私有），
+> Release `v0.1.1-probe`：https://github.com/xmiao541-lgtm/kite/releases/tag/v0.1.1-probe
+> - `kite-v0.1.1-probe.apk`：77.7 MB，sha256 `ffebb42e59efe879f66885464146e5d0e2bc9e782b3fa1851f2c2e77f6ebf232`
+> - `kite-debug.apk`：84.1 MB（支持 `run-as`，排错用）
+> - APK 内原生库叫 `libgojni.so`（gomobile 的固定命名，58 MB），不是 `libclash.so`
+
 本文覆盖三件事：**没电脑怎么出包**、**有电脑怎么本地构建**、**拿到 APK 后怎么在 P70 Pro 上验证**。
 
 ---
@@ -35,6 +41,7 @@ kite/
 1. 打开仓库 → **Actions** 标签页
 2. 左侧选 **Build APK** → 右侧 **Run workflow** → 绿色按钮
 3. 等 10–15 分钟（第一次要下载 Go 依赖、NDK、Gradle 依赖）
+   - 如果 Run workflow 后一直停在 **Queued** 超过几分钟：改用打 tag 触发（Releases → Draft a new release → tag 填 `v0.1.2` → Publish），tag 触发的运行会立刻开始，并自动把 APK 挂到 Release 上
 4. 构建完成后，在本次运行页面底部 **Artifacts** 下载 `kite-apk.zip`，解压得到：
    - `kite-manual.apk`：release 包，直接装（没配签名时用 debug 签名，可以安装）
    - `kite-debug.apk`：debug 包，支持 `adb shell run-as` 看内部文件，**排错时用这个**
@@ -75,6 +82,8 @@ export PATH="$PATH:$(go env GOPATH)/bin"
 gomobile init
 
 cd native/core
+# 新版 gomobile 要求 x/mobile 出现在当前模块依赖图里（用 tool 指令固定，go mod tidy 不会删掉）
+go get -tool golang.org/x/mobile/cmd/gobind@latest
 go mod tidy
 mkdir -p ../../app/libs
 gomobile bind -v -target=android/arm64 -androidapi 29 \
@@ -144,6 +153,10 @@ adb shell "ls -l /proc/$(pidof com.kite.proxy)/fd | grep -c tun"   # 期望 0
 | Kotlin 编译报 `Unresolved reference: kitecore` | gomobile 生成的类名不是 `kitecore.Kitecore`。解压 AAR 看：`unzip -p app/libs/libclash.aar classes.jar > /tmp/c.jar && jar tf /tmp/c.jar \| grep -i kite`，按实际类名改 `MihomoEngine.kt`（只改这一个文件） |
 | 连接后提示"内核启动超时" | 看 `files/mihomo/logs/core.log`。最常见：配置里有 `GEOSITE`/`GEOIP` 规则，内核在下载 Geo 数据（第一次慢）→ 先用 `examples/probe-config.yaml` 这种不含 Geo 规则的配置验证；或配置里 `proxies` 格式不对 |
 | 连接成功但上不了网 | ① 节点本身不可用（先在别的客户端确认）；② 配置的规则把流量走了 DIRECT；③ 看 `core.log` 里有没有 `match ... using ...` 的转发记录 |
+| `gomobile bind requires golang.org/x/mobile in the current module` | 新版 gomobile 要求模块里声明 x/mobile。已在 workflow 里加了 `go get -tool golang.org/x/mobile/cmd/gobind@latest`，本地构建也要先跑这一句 |
+| `log.Level is not a type` / `undefined: log.SetLogger` | mihomo v1.19.x 的日志 API 是 `log.Subscribe()` 事件流 + `log.SetLevel(log.INFO)`，`log.go` 已按此实现；升级 mihomo 后若报错，先看 `log/log.go` 源码 |
+| Actions 一直 Queued 不动 | 见 §2.2：改用打 tag 触发 |
+| APK 77 MB 偏大 | 主要是 `libgojni.so`（mihomo + gVisor 栈，58 MB）。后续可用 build tags 裁剪协议/栈，阶段 7 再优化 |
 | 华为上 `adb logcat` 看不到应用日志 | 已知现象，用 `files/logs/kite.log` 和 `files/mihomo/logs/core.log` |
 | `run-as` 提示 package not debuggable | 你装的是 release 包，换 `kite-debug.apk` |
 | 安装时提示签名冲突 | 之前装过同包名的 debug 包，先卸载再装 |
