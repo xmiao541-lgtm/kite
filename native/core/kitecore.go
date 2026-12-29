@@ -18,6 +18,7 @@ import (
 var (
 	mu      sync.Mutex
 	running bool
+	logger  *fileLogger
 )
 
 // Start 加载 configPath 指向的 YAML 并启动 mihomo（含 TUN listener、DNS、规则）。
@@ -39,10 +40,13 @@ func Start(homeDir, configPath string) error {
 	}
 	constant.SetHomeDir(absHome)
 
-	if l, err := newFileLogger(absHome); err == nil {
-		log.SetLogger(l)
+	// mihomo v1.19.x 的日志 API：log.Subscribe() 拿事件流，log.SetLevel(log.INFO) 设级别
+	if logger == nil {
+		if l, err := startFileLogger(absHome); err == nil {
+			logger = l
+		}
 	}
-	log.SetLevel(log.InfoLevel)
+	log.SetLevel(log.INFO)
 
 	cfg, err := executor.ParseWithPath(configPath)
 	if err != nil {
@@ -62,6 +66,10 @@ func Stop() {
 	}
 	executor.Shutdown()
 	running = false
+	if logger != nil {
+		logger.Close()
+		logger = nil
+	}
 }
 
 // Version 返回 mihomo 版本号，用于就绪探测与"关于"页。
