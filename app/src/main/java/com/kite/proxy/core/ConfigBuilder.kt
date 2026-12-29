@@ -107,21 +107,23 @@ object ConfigBuilder {
         clearSelectionCache(homeDir)
 
         // TUN：fd 由 VpnService.establish() 拿到后注入，路由由 Android 层管
-        // stack 用 system（gVisor）：mixed 栈在 Android 上对大包/分片支持不稳，
-        // 真机上表现为"已连接但所有流量都没回包"。system 栈性能略低但稳定。
+        // stack 用 mixed：TCP 走 system 栈、UDP 走 gVisor。纯 system 栈在 Android
+        // 上 UDP（QUIC / DNS / Hysteria2 类流量）回包不稳，是"已连接但国外站
+        // 打不开"的常见原因；mixed 是 FlClash 等成熟客户端的默认选择。
+        // 注意：mixed/gvisor 需要内核以 -tags with_gvisor 编译（见 CI workflow），
+        // 没带这个 tag 时内核会直接报错起不来，所以两处必须一起改。
         val tun = linkedMapOf<String, Any?>(
             "enable" to true,
-            "stack" to "system",
+            "stack" to "mixed",
             "auto-route" to false,
             "auto-detect-interface" to false,
             "dns-hijack" to listOf("any:53", "tcp://any:53"),
             "file-descriptor" to fd,
-            "mtu" to 1500,
+            "mtu" to 9000,
             "inet4-address" to listOf("172.19.0.1/30"),
+            // 与 VpnService.Builder 的 IPv6 地址/路由对应，捕获 v6 防绕行泄漏
+            "inet6-address" to listOf("fdfe:dcba:9876::1/126"),
         )
-        if (ipv6) {
-            tun["inet6-address"] = listOf("fdfe:dcba:9876::1/126")
-        }
         root["tun"] = tun
 
         // ---------- DNS：保留订阅原配置，只补客户端必需的键 ----------
@@ -131,6 +133,23 @@ object ConfigBuilder {
         // 整段覆盖成固定的 doh.pub/alidns 后，国外域名被国内 DNS 解析成污染 IP，
         // 规则匹配不到正确结果 —— 表现为"国内能开、国外打不开"，而别的客户端正常。
         ensureDns(root, ipv6)
+
+        // ---------- 嗅探：IP 直连时也能按域名分流 ----------
+        // fake-ip 模式下大部分连接带域名；但 App 用 IP 直连 / DoH 时只有 IP，
+        // 没有 sniffer 就只能靠 GEOIP/MATCH，国外流量容易落错组。只补缺失项，
+        // override-destination=false 保证不改写目标地址（避免证书/重定向问题）。
+        if (root["sniffer"] == null) {
+            root["sniffer"] = linkedMapOf(
+                "enable" to true,
+                "override-destination" to false,
+                "sniff" to linkedMapOf(
+                    "TLS" to linkedMapOf("ports" to listOf(443, 8443)),
+                    "HTTP" to linkedMapOf("ports" to listOf(80, "8080-8880")),
+                    "QUIC" to linkedMapOf("ports" to listOf(443, 8443)),
+                ),
+                "skip-domain" to listOf("+.push.apple.com"),
+            )
+        }
 
         // ---------- 清洗订阅：剔除"续费/官网"之类的伪节点 ----------
         // 不做这一步的话，自动选择组会选中机场面板的假节点，

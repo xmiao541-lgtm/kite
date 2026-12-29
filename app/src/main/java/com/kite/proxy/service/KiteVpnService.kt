@@ -45,7 +45,7 @@ class KiteVpnService : VpnService() {
 
         private const val CHANNEL_ID = "kite_vpn"
         private const val NOTIF_ID = 1001
-        private const val TUN_MTU = 1500
+        private const val TUN_MTU = 9000
         private const val TUN_ADDR = "172.19.0.1"
         private const val TUN_DNS = "172.19.0.2"
     }
@@ -140,6 +140,11 @@ class KiteVpnService : VpnService() {
             .setMtu(TUN_MTU)
             .addAddress(TUN_ADDR, 30)
             .addRoute("0.0.0.0", 0)
+            // IPv6 也必须进 TUN：只加 IPv4 路由时，App 的 IPv6 流量会绕过 VPN 直连，
+            // 表现为国内站正常、国外站打不开（且有泄漏）。内核侧 dns.ipv6=false，
+            // 这里捕获 v6 只是为了不让它绕行，实际解析仍走 fake-ip 的 IPv4。
+            .addAddress("fdfe:dcba:9876::1", 126)
+            .addRoute("::", 0)
             .addDnsServer(TUN_DNS)
             .setBlocking(false)
             .setMetered(false)
