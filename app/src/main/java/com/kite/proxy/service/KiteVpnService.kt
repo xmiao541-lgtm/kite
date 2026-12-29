@@ -215,11 +215,40 @@ class KiteVpnService : VpnService() {
                 }
             }
 
-            // ---------- 自愈：把 select 组切到自动选择组 ----------
-            // 订阅里 select 组的默认选中项常常是"续费入口"这类死节点，
-            // 直接把每个 select 组切到某个 url-test 组，出口就落到真实节点上了。
-            val autoGroups = groups.filter { proxies.optJSONObject(it)?.optString("type") == "URLTest" }
-            if (autoGroups.isNotEmpty()) {
+            // ---------- 自愈：把 select 组切到真正能用的出口 ----------
+            // v0.1.10 的做法是"把所有 select 组切到某个 url-test 组"，但有三个坑：
+            //  1. PUT /proxies/{group} 只接受该组 all 列表里的值。目标 url-test 组如果
+            //     不在该组成员里，接口返回 400 {"message":"proxy not exist"}，切换静默失败。
+            //  2. 就算切成功，url-test 组里可能一个活节点都没有（全部 alive:false），
+            //     此时内核仍会落到列表第一个死节点，流量还是不通。
+            //  3. GLOBAL 是内核内置组，不参与规则分流，切它没有意义。
+            //
+            // 现在改成：先按"分组测速"找出真正能通的出口，再把每个 select 组直接指向它。
+            val pickable = groups.filter { it != "GLOBAL" }.filter { g ->
+                val o = proxies.optJSONObject(g) ?: return@filter false
+                o.optString("type") in groupTypes
+            }
+
+            // 逐个候选分组做真实链路测速（走的是"组当前选择 → 叶子节点"的完整链路）
+            var bestGroup: String? = null
+            var bestDelay = Int.MAX_VALUE
+            for (g in pickable) {
+                val (d, err) = api.delay(g, timeoutMs = 8000)
+                if (d != null && d < bestDelay) {
+                    bestDelay = d
+                    bestGroup = g
+                    FileLogger.i("diag", "候选组「$g」链路可用 ${d}ms")
+                } else {
+                    FileLogger.w("diag", "候选组「$g」链路不通：$err")
+                }
+            }
+
+            val chosen = bestGroup
+            if (chosen == null) {
+                FileLogger.w("diag", "所有分组链路均不通，请检查节点是否可用/订阅是否过期")
+            } else {
+                FileLogger.i("diag", "选定可用出口组：「$chosen」（${bestDelay}ms）")
+                // 把所有 select 组都指向这个可用组
                 for (g in groups) {
                     val o = proxies.optJSONObject(g) ?: continue
                     if (o.optString("type") != "Selector") continue
@@ -228,39 +257,19 @@ class KiteVpnService : VpnService() {
                     val members = o.optJSONArray("all")?.let { arr ->
                         (0 until arr.length()).mapNotNull { arr.optString(it) }
                     } ?: emptyList()
-                    // 当前选中的不是自动组，且自动组在候选列表里 → 切过去
-                    if (now !in autoGroups && autoGroups.any { it in members }) {
-                        val target = autoGroups.first { it in members }
-                        if (api.select(g, target)) {
-                            FileLogger.i("diag", "已把组「$g」从「$now」切换到「$target」")
-                        }
+                    // 目标必须在这个组的候选列表里，否则 PUT 会 400
+                    if (chosen !in members) {
+                        FileLogger.w("diag", "组「$g」候选里没有「$chosen」，跳过切换")
+                        continue
+                    }
+                    if (now == chosen) continue
+                    if (api.select(g, chosen)) {
+                        FileLogger.i("diag", "已把组「$g」从「$now」切换到「$chosen」")
                     }
                 }
             }
             if (egress.isEmpty()) {
                 FileLogger.w("diag", "没有找到可测速的出口节点")
-            } else {
-                for (node in egress.take(4)) {
-                    val (delay, err) = api.delay(node)
-                    if (delay != null) {
-                        FileLogger.i("diag", "出口节点「$node」测速成功：${delay}ms")
-                    } else {
-                        FileLogger.w("diag", "出口节点「$node」测速失败：$err")
-                    }
-                }
-            }
-
-            // ---------- 真实链路测试：对主分组测速（走完整分流链路：组选择 → 出口节点） ----------
-            // 注意不能在 App 进程里直接 OkHttp 发请求：本 App 被 addDisallowedApplication
-            // 排除在 VPN 之外，那样测的是直连而不是代理。用 /proxies/{group}/delay 才是真实链路。
-            val mainGroups = groups.filter { it != "GLOBAL" && it !in autoGroups }.take(3)
-            for (g in mainGroups) {
-                val (delay, err) = api.delay(g, timeoutMs = 8000)
-                if (delay != null) {
-                    FileLogger.i("diag", "真实链路 组「$g」→ 探测成功 ${delay}ms")
-                } else {
-                    FileLogger.w("diag", "真实链路 组「$g」→ 失败：$err")
-                }
             }
         } catch (t: Throwable) {
             FileLogger.w("diag", "诊断异常：${t.javaClass.simpleName}: ${t.message}")

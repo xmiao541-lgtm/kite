@@ -228,6 +228,20 @@ object ConfigBuilder {
         // 流量就落到 DIRECT —— 表现为"连上了但国外站点全打不开"。
         ensureRuleGroupsExist(root, realNodes)
 
+        // ---------- select 组默认选中项修正（v0.1.11 关键修复） ----------
+        // mihomo 的 select 组启动时默认选中"成员列表里的第一个"（不是订阅作者期望的那个）。
+        // 机场订阅里 select 组的第一个成员常常是：
+        //   a) 伪节点（续费入口/剩余流量…）——虽然上面已剔除，但剔除后第一个成员
+        //      变成某个具体节点，而这个节点可能正好是不通的那台；
+        //   b) DIRECT（全球直连组）——国外流量全部直连，表现为"连上了但国外站点打不开"；
+        //   c) 一个名字像组、实际是叶子节点的项。
+        // 结果：内核起来后 select.now 落到死节点或 DIRECT，规则再正确也没用。
+        //
+        // 修复：把"自动选择组"（url-test / fallback）插到 select 成员列表最前面，
+        // 这样默认 now 就是自动测速组，由它挑最快的活节点。
+        // 必须放在 ensureRuleGroupsExist 之后——它新建的 select 组也要一起修正。
+        preferAutoGroupFirst(root, realNodes)
+
         // Geo 数据下载源：默认的 github.com 在国内基本连不上，统一指向 jsDelivr 镜像
         root["geox-url"] = AssetPrefetcher.GEOX_URL
 
@@ -304,6 +318,97 @@ object ConfigBuilder {
             FileLogger.w("cfg", "规则引用了不存在的组「$name」，已自动创建并填入 ${fallback.size} 个节点")
         }
         root["proxy-groups"] = newGroups
+    }
+
+    /**
+     * 让 select 组的默认选中项落到"自动选择组"上。
+     *
+     * mihomo 的 select 组在配置加载时选中 members[0]。订阅作者通常把想选的组放在
+     * 第一位，但机场为了做"落地页"往往塞一个伪节点或者 DIRECT 在第一位。
+     * 我们的做法：
+     *  1. 找出所有 url-test / fallback 组（自动测速组）；
+     *  2. 对每个 select 组，若它本来就有自动组做成员 → 把该自动组挪到列表最前；
+     *     若它没有 → 自动把第一个自动组插入最前（前提是该组至少有真实节点候选）；
+     *  3. 这样内核启动时 select.now = 自动组，由自动组按健康检查挑最快的活节点。
+     *
+     * 同时把 select 组里的 DIRECT 从首位挪走——除非该组里根本没有其它候选
+     * （例如"全球直连"组本来就只有 DIRECT），否则第一位不该是 DIRECT。
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun preferAutoGroupFirst(root: MutableMap<String, Any?>, realNodes: List<String>) {
+        val groups = root["proxy-groups"] as? List<*> ?: return
+        val autoGroupNames = groups
+            .mapNotNull { g ->
+                val gm = g as? Map<*, *> ?: return@mapNotNull null
+                val t = (gm["type"] as? String ?: "").lowercase()
+                val n = gm["name"] as? String ?: return@mapNotNull null
+                if (t == "url-test" || t == "fallback") n else null
+            }
+        if (autoGroupNames.isEmpty()) {
+            FileLogger.w("cfg", "订阅里没有 url-test/fallback 自动组，无法自动修正 select 默认项")
+            return
+        }
+
+        for (g in groups) {
+            val gm = g as? MutableMap<String, Any?> ?: continue
+            val type = (gm["type"] as? String ?: "").lowercase()
+            if (type != "select") continue
+            val name = gm["name"] as? String ?: continue
+            // "全球直连"/"拦截"/"净化"这类语义组不改，尊重订阅作者的意图
+            if (isIntentionalDirectGroup(name)) continue
+            val list = (gm["proxies"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+            if (list.isEmpty()) continue
+
+            val ordered = list.toMutableList()
+            val changed = StringBuilder()
+
+            // 1) 已有的自动组 → 提到最前
+            val existingAuto = autoGroupNames.filter { it in ordered }
+            if (existingAuto.isNotEmpty()) {
+                val pick = existingAuto.first()
+                ordered.remove(pick)
+                ordered.add(0, pick)
+                changed.append("自动组「$pick」提到首位")
+            } else if (realNodes.isNotEmpty()) {
+                // 2) 没有自动组成员 → 插入第一个自动组（该自动组要有真实节点可挑）
+                val auto = autoGroupNames.firstOrNull { candidate ->
+                    val ag = groups.firstOrNull { (it as? Map<*, *>)?.get("name") == candidate }
+                    val gm2 = ag as? Map<*, *>
+                    val members = (gm2?.get("proxies") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                    members.any { it in realNodes }
+                }
+                if (auto != null) {
+                    ordered.add(0, auto)
+                    changed.append("插入自动组「$auto」")
+                }
+            }
+
+            // 3) DIRECT 不该占首位（除非该组真的只剩 DIRECT）
+            if (ordered.size > 1 && ordered.first() == "DIRECT") {
+                val idx = ordered.indexOfFirst { it != "DIRECT" }
+                if (idx > 0) {
+                    val d = ordered.removeAt(idx)
+                    ordered.add(0, d)
+                    changed.append("「$d」替换首位 DIRECT")
+                }
+            }
+
+            if (changed.isNotEmpty() && ordered != list) {
+                gm["proxies"] = ordered
+                FileLogger.i("cfg", "组「$name」默认项调整：$changed")
+            }
+        }
+    }
+
+    /**
+     * 这些组是"语义组"：组名叫直连/拦截/净化，成员本来就该是 DIRECT / REJECT。
+     * 对它们改默认项没有意义，反而会破坏订阅作者的意图。
+     */
+    private fun isIntentionalDirectGroup(name: String): Boolean {
+        val n = name.lowercase()
+        return n.contains("直连") || n.contains("拦截") || n.contains("阻断") ||
+            n.contains("净化") || n.contains("广告") || n.contains("reject") ||
+            n.contains("direct") || n.contains("block")
     }
 
     /**

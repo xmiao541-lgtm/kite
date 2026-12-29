@@ -1,10 +1,15 @@
 # 构建与验证指南（阶段 0）
 
 > **阶段 0 已构建成功（2026-12-29）**：仓库 https://github.com/xmiao541-lgtm/kite （私有），
-> Release `v0.1.1-probe`：https://github.com/xmiao541-lgtm/kite/releases/tag/v0.1.1-probe
-> - `kite-v0.1.1-probe.apk`：77.7 MB，sha256 `ffebb42e59efe879f66885464146e5d0e2bc9e782b3fa1851f2c2e77f6ebf232`
-> - `kite-debug.apk`：84.1 MB（支持 `run-as`，排错用）
-> - APK 内原生库叫 `libgojni.so`（gomobile 的固定命名，58 MB），不是 `libclash.so`
+> 最新 Release `v0.1.5-probe`：https://github.com/xmiao541-lgtm/kite/releases/tag/v0.1.5-probe
+> - `kite-v0.1.5-probe.apk`：78.6 MB（78,645,380 bytes），sha256 `66e102bded50813e4c602966bb173c632dda538a7f54360bd4dcc834c0b772da`
+>   - **固定签名**：仓库 Secrets 已配置 `KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD`，所有 release 包用同一把密钥（CN=Kite，证书 SHA-256 `296dc5b7deff127abf07429473510636e70c90a917b9731ef527aae2b6d56f06`）签名，从 v0.1.5 起可直接覆盖安装。CI 里 `Decode keystore` 缺 Secret 会直接失败，`Verify signature` 会核对 `CN=Kite`
+>   - 本地备份：`.workbuddy-ai/backup/keystore/`（keystore.b64 / password.txt / cert-sha256.txt），丢了就只能换新密钥、旧包无法再覆盖
+>   - v0.1.4 及更早是 CI 临时 debug 密钥签名（每次构建都不同），所以升级到 v0.1.5 仍需最后一次卸载重装
+> - `kite-debug.apk`：85.0 MB（debug 签名，仅排错用，不能与 release 包互覆盖）
+> - 历史修复：v0.1.3 SnakeYAML 2.3→2.7（emoji 代理项越界崩溃）；v0.1.4 启动前预取 Geo 数据与规则集（jsDelivr 镜像 + geox-url）；v0.1.2 `hub.ApplyConfig` 启动控制面
+> - APK 内原生库叫 `libgojni.so`（gomobile 的固定命名，59 MB），不是 `libclash.so`
+> - 界面显示的“内核 1.10.0”是 mihomo 源码里 `constant.Version = "1.10.0"` 的固定值（实际代码是 v1.19.32），不是解析错误
 
 本文覆盖三件事：**没电脑怎么出包**、**有电脑怎么本地构建**、**拿到 APK 后怎么在 P70 Pro 上验证**。
 

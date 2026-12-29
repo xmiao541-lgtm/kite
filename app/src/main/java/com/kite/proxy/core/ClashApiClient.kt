@@ -137,7 +137,17 @@ class ClashApiClient(private val port: Int, private val secret: String) {
                 if (response.isSuccessful) {
                     true
                 } else {
-                    FileLogger.w("api", "切换组「$groupName」→ $target 失败：HTTP ${response.code}")
+                    // mihomo 的 400 body 里带原因（例如 {"message":"Selector update error: proxy not exist"}），
+                    // 这个信息很关键：切组失败通常意味着目标不在该组的候选列表里。
+                    val msg = try {
+                        response.body?.string()?.take(160).orEmpty()
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    FileLogger.w(
+                        "api",
+                        "切换组「$groupName」→ $target 失败：HTTP ${response.code} $msg"
+                    )
                     false
                 }
             }
@@ -146,5 +156,28 @@ class ClashApiClient(private val port: Int, private val secret: String) {
             false
         }
     }
+
+    /**
+     * 触发一次健康检查（mihomo 的 /proxies/{name}/healthcheck）。
+     * 注意：mihomo v1.19 对分组调用该端点会返回 404，
+     * 所以只对叶子节点使用；判断链路是否真通请用 delay()。
+     */
+    fun healthCheck(name: String): Boolean {
+        return try {
+            val url = "http://127.0.0.1:$port/proxies/".toHttpUrl().newBuilder()
+                .addPathSegment(name)
+                .addPathSegment("healthcheck")
+                .build()
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $secret")
+                .build()
+            client.newCall(request).execute().use { response -> response.isSuccessful }
+        } catch (t: Throwable) {
+            FileLogger.w("api", "健康检查「$name」异常：${t.javaClass.simpleName}: ${t.message}")
+            false
+        }
+    }
+
 
 }
