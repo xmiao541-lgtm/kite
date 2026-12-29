@@ -88,7 +88,8 @@ object ConfigBuilder {
         root["external-controller"] = "127.0.0.1:$port"
         root["secret"] = secret
         root["mode"] = "rule"
-        root["log-level"] = "info"
+        // log-level 保留订阅原值（订阅常写 debug，排错时能看出内核到底在连什么）
+        if (root["log-level"] == null) root["log-level"] = "info"
         root["ipv6"] = ipv6
         root["unified-delay"] = true
         root["tcp-concurrent"] = true
@@ -123,27 +124,13 @@ object ConfigBuilder {
         }
         root["tun"] = tun
 
-        // DNS：默认 fake-ip + 加密 DNS，防止 DNS 泄漏
-        root["dns"] = linkedMapOf(
-            "enable" to true,
-            "listen" to "0.0.0.0:1053",
-            "ipv6" to ipv6,
-            "enhanced-mode" to "fake-ip",
-            "fake-ip-range" to "198.18.0.1/16",
-            "fake-ip-filter" to listOf(
-                "*.lan",
-                "*.local",
-                "localhost.ptlogin2.qq.com",
-                "+.msftconnecttest.com",
-                "+.msftncsi.com",
-                "+.ntp.org",
-                "time.*.com",
-                "ntp.*.com",
-            ),
-            "default-nameserver" to listOf("223.5.5.5", "119.29.29.29"),
-            "nameserver" to listOf("https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"),
-            "proxy-server-nameserver" to listOf("https://doh.pub/dns-query"),
-        )
+        // ---------- DNS：保留订阅原配置，只补客户端必需的键 ----------
+        // v0.1.11 之前这里无条件覆盖整个 dns 段，是"国外站点打不开"的真正根因：
+        // 机场订阅的 dns 段往往带 nameserver-policy（geosite:cn 走国内 DNS、其余走
+        // 1.1.1.1 等国外 DNS）、respect-rules、fake-ip-filter-mode 等分流关键项。
+        // 整段覆盖成固定的 doh.pub/alidns 后，国外域名被国内 DNS 解析成污染 IP，
+        // 规则匹配不到正确结果 —— 表现为"国内能开、国外打不开"，而别的客户端正常。
+        ensureDns(root, ipv6)
 
         // ---------- 清洗订阅：剔除"续费/官网"之类的伪节点 ----------
         // 不做这一步的话，自动选择组会选中机场面板的假节点，
@@ -318,6 +305,77 @@ object ConfigBuilder {
             FileLogger.w("cfg", "规则引用了不存在的组「$name」，已自动创建并填入 ${fallback.size} 个节点")
         }
         root["proxy-groups"] = newGroups
+    }
+
+    /**
+     * 保证 DNS 配置可用，但**绝不覆盖订阅已有的分流关键项**。
+     *
+     * 客户端必须掌控的只有：
+     *   - enable=true（否则 TUN 里没有 DNS）
+     *   - listen（内核 DNS 监听地址，需要能收到 TUN 劫持来的请求）
+     *
+     * 订阅自己写的 nameserver / nameserver-policy / respect-rules /
+     * fake-ip-filter / default-nameserver / direct-nameserver 等一律原样保留——
+     * 这些是机场针对"国内直连、国外走代理"精心配好的分流规则，覆盖掉就会
+     * 出现"连上了但国外站点打不开"。
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun ensureDns(root: MutableMap<String, Any?>, ipv6: Boolean) {
+        val dns = root["dns"] as? MutableMap<String, Any?>
+        if (dns == null) {
+            // 订阅完全没写 dns 段：给一份最小可用配置（fake-ip + 国内加密 DNS）
+            root["dns"] = linkedMapOf(
+                "enable" to true,
+                "listen" to "0.0.0.0:1053",
+                "ipv6" to ipv6,
+                "enhanced-mode" to "fake-ip",
+                "fake-ip-range" to "198.18.0.1/16",
+                "default-nameserver" to listOf("223.5.5.5", "119.29.29.29"),
+                "nameserver" to listOf("https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"),
+            )
+            FileLogger.i("cfg", "订阅无 dns 段，已注入最小 DNS 配置")
+            return
+        }
+
+        // 订阅有 dns 段：只补缺失的必需键，其余原样保留
+        val kept = mutableListOf<String>()
+        val added = mutableListOf<String>()
+
+        if (dns["enable"] != true) {
+            dns["enable"] = true
+            added += "enable"
+        }
+        // listen 必须能收到 TUN 劫持的 DNS 请求；订阅常写 127.0.0.1:1053，
+        // 在 TUN 场景下要改成 0.0.0.0 才能收到来自 TUN 网段的查询。
+        val listen = dns["listen"] as? String
+        if (listen.isNullOrBlank()) {
+            dns["listen"] = "0.0.0.0:1053"
+            added += "listen"
+        } else if (listen.startsWith("127.0.0.1")) {
+            dns["listen"] = listen.replace("127.0.0.1", "0.0.0.0")
+            added += "listen(127.0.0.1→0.0.0.0)"
+        }
+        if (dns["enhanced-mode"] == null) {
+            dns["enhanced-mode"] = "fake-ip"
+            added += "enhanced-mode"
+        }
+        if (dns["fake-ip-range"] == null && dns["enhanced-mode"] == "fake-ip") {
+            dns["fake-ip-range"] = "198.18.0.1/16"
+            added += "fake-ip-range"
+        }
+        // 记录保留了哪些关键分流项，方便排查
+        for (key in listOf(
+            "nameserver-policy", "respect-rules", "nameserver",
+            "direct-nameserver", "proxy-server-nameserver", "fake-ip-filter",
+            "fake-ip-filter-mode", "default-nameserver", "use-hosts",
+        )) {
+            if (dns[key] != null) kept += key
+        }
+        FileLogger.i(
+            "cfg",
+            "DNS：保留订阅原配置[${kept.joinToString(",")}]" +
+                if (added.isEmpty()) "" else "，仅补充[${added.joinToString(",")}]"
+        )
     }
 
     /**
