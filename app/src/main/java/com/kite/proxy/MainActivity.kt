@@ -53,6 +53,7 @@ import com.kite.proxy.service.VpnController
 import com.kite.proxy.service.VpnState
 import com.kite.proxy.util.FileLogger
 import com.kite.proxy.util.SourceLoader
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -96,6 +97,20 @@ private fun ProbeScreen() {
 
     var input by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
+    var coreLogs by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    // 每秒读一次内核日志尾部（files/mihomo/logs/core.log），方便在界面直接看 mihomo 的连接/规则日志
+    LaunchedEffect(Unit) {
+        val coreFile = File(context.filesDir, "mihomo/logs/core.log")
+        while (true) {
+            coreLogs = try {
+                if (coreFile.exists()) coreFile.readLines().takeLast(30) else emptyList()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            delay(1000)
+        }
+    }
 
     // 系统 VPN 授权结果
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -234,6 +249,35 @@ private fun ProbeScreen() {
             ) {
                 Column(Modifier.padding(8.dp)) {
                     logs.takeLast(40).forEach { line ->
+                        Text(
+                            text = line,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                }
+            }
+
+            // ---------- 内核日志（core.log 最近 30 行，mihomo 自己的连接/规则输出） ----------
+            Text("内核日志（core.log）", fontWeight = FontWeight.SemiBold)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 320.dp),
+            ) {
+                Column(Modifier.padding(8.dp)) {
+                    if (coreLogs.isEmpty()) {
+                        Text(
+                            text = "（还没有内核日志）",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                    coreLogs.forEach { line ->
                         Text(
                             text = line,
                             fontFamily = FontFamily.Monospace,

@@ -60,6 +60,9 @@ class KiteVpnService : VpnService() {
     private var kernelStarted = false
     private var connecting = false
 
+    /** 内核停止线程还在跑（用于给 stopSelf 一个等待上限，避免 TUN 一直挂着） */
+    private val kernelStopping = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
@@ -68,8 +71,22 @@ class KiteVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                FileLogger.i("vpn", "收到断开请求")
+                // 通知先撤掉：不等内核停止（内核停止可能要几秒），保证点"断开"后图标立刻消失
+                removeNotificationNow()
                 scope.launch {
                     stopVpn()
+                    // 等内核线程最多 5 秒；还停不下来就结束进程，让系统回收 TUN fd（否则 VPN 接口会挂着导致断网）
+                    var waited = 0
+                    while (kernelStopping.get() && waited < 5000) {
+                        delay(100)
+                        waited += 100
+                    }
+                    if (kernelStopping.get()) {
+                        FileLogger.w("vpn", "内核 5 秒内未停止，结束进程以释放 TUN")
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                        return@launch
+                    }
                     stopSelf()
                 }
                 return START_NOT_STICKY
@@ -157,33 +174,101 @@ class KiteVpnService : VpnService() {
         VpnController.update(VpnState.Connected(version, runtime.port))
         updateNotification("已连接 · 内核 $version")
         FileLogger.i("vpn", "连接成功，内核版本 $version")
+
+        // 5. 连接后自诊断（不阻塞连接流程）：当前出口节点是谁、这个节点能不能通
+        scope.launch { runDiagnostics(api) }
+    }
+
+    /** 连接后的自诊断：把分组选择、出口节点、节点测速写进日志，用来区分"链路问题"还是"节点本身不通" */
+    private suspend fun runDiagnostics(api: ClashApiClient) {
+        try {
+            val proxies = api.proxies() ?: run {
+                FileLogger.w("diag", "读取 /proxies 失败，跳过诊断")
+                return
+            }
+            val groupTypes = setOf("Selector", "URLTest", "Fallback", "LoadBalance")
+            fun isGroup(name: String): Boolean =
+                proxies.optJSONObject(name)?.optString("type") in groupTypes
+
+            val groupNames = proxies.keys().asSequence().filter { isGroup(it) }.toList()
+            FileLogger.i("diag", "分组 ${groupNames.size} 个：${groupNames.joinToString("、")}")
+
+            // 从分组一路跟到最终的叶子节点（例如 节点选择 → 自动选择 → 某个具体节点）
+            fun leaf(name: String, depth: Int = 0): String {
+                if (depth > 6) return name
+                val o = proxies.optJSONObject(name) ?: return name
+                val now = o.optString("now")
+                return if (o.optString("type") in groupTypes && now.isNotEmpty()) leaf(now, depth + 1) else name
+            }
+
+            for (g in listOf("🚀 节点选择", "♻️ 自动选择", "🐟 漏网之鱼")) {
+                if (isGroup(g)) {
+                    FileLogger.i("diag", "分组「$g」当前 → ${proxies.optJSONObject(g)?.optString("now").orEmpty()}")
+                }
+            }
+            val start = if (isGroup("🚀 节点选择")) "🚀 节点选择" else groupNames.firstOrNull() ?: return
+            val node = leaf(start)
+            FileLogger.i("diag", "最终出口节点：$node，开始测速…")
+            val (delay, err) = api.delay(node)
+            if (delay != null) {
+                FileLogger.i("diag", "节点「$node」测速成功：${delay}ms")
+            } else {
+                FileLogger.w("diag", "节点「$node」测速失败：$err")
+            }
+        } catch (t: Throwable) {
+            FileLogger.w("diag", "诊断异常：${t.javaClass.simpleName}: ${t.message}")
+        }
     }
 
     private suspend fun stopVpn() {
         withContext(Dispatchers.IO) { doStop() }
     }
 
-    /** 幂等：内核 stop → 关闭 TUN fd → 移除通知。 */
-    private fun doStop() {
-        if (kernelStarted || running) {
-            try {
-                MihomoEngine.stop()
-                FileLogger.i("vpn", "内核已停止")
-            } catch (t: Throwable) {
-                FileLogger.e("vpn", "停止内核失败", t)
-            }
-            kernelStarted = false
+    /** 立即移除通知：前台通知和普通通知都撤掉（部分系统上 stopForeground 撤不掉被 notify 更新过的通知） */
+    private fun removeNotificationNow() {
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {
         }
+        try {
+            NotificationManagerCompat.from(this).cancel(NOTIF_ID)
+        } catch (_: Throwable) {
+        }
+        try {
+            getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 幂等：撤通知 → 关 TUN fd → 后台线程停内核 → 状态置为未连接。不会阻塞主线程。 */
+    private fun doStop() {
+        removeNotificationNow()
+
+        val needKernelStop = kernelStarted || running
+        kernelStarted = false
         running = false
+
         try {
             pfd?.close()
         } catch (_: Throwable) {
         }
         pfd = null
-        try {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } catch (_: Throwable) {
+
+        if (needKernelStop) {
+            // 内核停止放到独立线程：Go 侧清理如果卡住，也不能拖住主线程 / stopSelf
+            kernelStopping.set(true)
+            Thread({
+                try {
+                    MihomoEngine.stop()
+                    FileLogger.i("vpn", "内核已停止")
+                } catch (t: Throwable) {
+                    FileLogger.e("vpn", "停止内核失败", t)
+                } finally {
+                    kernelStopping.set(false)
+                }
+            }, "kite-kernel-stop").start()
         }
+
         if (VpnController.state.value !is VpnState.Error) {
             VpnController.update(VpnState.Disconnected)
         }
