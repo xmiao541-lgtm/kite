@@ -271,6 +271,49 @@ class KiteVpnService : VpnService() {
             if (egress.isEmpty()) {
                 FileLogger.w("diag", "没有找到可测速的出口节点")
             }
+
+            // ---------- TUN 数据面自检（v0.1.14） ----------
+            // 控制面测速通过 ≠ 用户流量能出去：分组测速走的是内核自己的出站 socket，
+            // 不经过 TUN。这里直接把用户真实会访问的域名交给内核做一次"按规则分流"的
+            // 完整链路测试，能区分「节点不通」和「TUN/规则没把流量交给代理」。
+            for (host in listOf("www.google.com", "www.youtube.com")) {
+                val (d, err) = api.delay(
+                    chosen ?: "GLOBAL",
+                    testUrl = "https://$host/generate_204",
+                    timeoutMs = 8000
+                )
+                if (d != null) {
+                    FileLogger.i("diag", "数据面自检 https://$host → 可达 ${d}ms")
+                } else {
+                    FileLogger.w("diag", "数据面自检 https://$host → 失败：$err")
+                }
+            }
+            // 读一次内核的连接表，确认 TUN 真的收到了应用流量
+            val conns = api.connections()
+            if (conns == null) {
+                FileLogger.w("diag", "读取 /connections 失败（无法确认 TUN 是否收到流量）")
+            } else {
+                val total = conns.optInt("downloadTotal", -1)
+                val upload = conns.optInt("uploadTotal", -1)
+                val arr = conns.optJSONArray("connections")
+                val n = arr?.length() ?: 0
+                FileLogger.i(
+                    "diag",
+                    "连接表：活跃 $n 条，累计上行 $upload / 下行 $total 字节"
+                )
+                // 列出前 5 条连接的目标，判断分流是否正确
+                if (arr != null) {
+                    for (i in 0 until minOf(5, arr.length())) {
+                        val c = arr.optJSONObject(i) ?: continue
+                        val host = c.optJSONObject("metadata")?.optString("host").orEmpty()
+                        val chain = c.optJSONArray("chains")?.let { a ->
+                            (0 until a.length()).joinToString("→") { a.optString(it) }
+                        }.orEmpty()
+                        val rule = c.optString("rule").orEmpty()
+                        FileLogger.i("diag", "  连接[$i] $host 规则=$rule 链路=$chain")
+                    }
+                }
+            }
         } catch (t: Throwable) {
             FileLogger.w("diag", "诊断异常：${t.javaClass.simpleName}: ${t.message}")
         }

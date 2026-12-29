@@ -232,6 +232,55 @@ private fun ProbeScreen() {
                 ) {
                     Text("断开")
                 }
+
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            val sb = StringBuilder()
+                            sb.appendLine("===== Kite 诊断导出 =====")
+                            sb.appendLine("时间: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date())}")
+                            sb.appendLine("状态: $state")
+                            sb.appendLine()
+                            sb.appendLine("===== 运行日志 (kite.log 全量) =====")
+                            val kiteLog = File(context.filesDir, "logs/kite.log")
+                            if (kiteLog.exists()) sb.appendLine(kiteLog.readText()) else sb.appendLine("（无）")
+                            sb.appendLine()
+                            sb.appendLine("===== 内核日志 (core.log 全量) =====")
+                            val coreLog = File(context.filesDir, "mihomo/logs/core.log")
+                            if (coreLog.exists()) sb.appendLine(coreLog.readText()) else sb.appendLine("（无）")
+                            sb.appendLine()
+                            sb.appendLine("===== 生成的运行时配置 (config.yaml) =====")
+                            val cfg = File(context.filesDir, "mihomo/config.yaml")
+                            if (cfg.exists()) sb.appendLine(cfg.readText()) else sb.appendLine("（无）")
+
+                            val text = sb.toString()
+
+                            // 1) 复制到剪贴板：最稳，不受存储权限限制
+                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(
+                                android.content.ClipData.newPlainText("kite-log", text.take(900_000))
+                            )
+
+                            // 2) 同时落盘到 App 外部目录（无需权限），文件管理器可找到
+                            val ext = context.getExternalFilesDir(null)
+                            var savedPath = "（仅剪贴板）"
+                            if (ext != null) {
+                                val out = File(ext, "kite-log.txt")
+                                out.parentFile?.mkdirs()
+                                out.writeText(text)
+                                savedPath = out.absolutePath
+                            }
+                            FileLogger.i(
+                                "ui",
+                                "诊断已导出：已复制到剪贴板（${text.length / 1024} KB），文件 $savedPath"
+                            )
+                        } catch (t: Throwable) {
+                            FileLogger.e("ui", "导出诊断失败", t)
+                        }
+                    },
+                ) {
+                    Text("导出日志")
+                }
             }
 
             message?.let {

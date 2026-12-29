@@ -74,6 +74,30 @@ class ClashApiClient(private val port: Int, private val secret: String) {
     }
 
     /**
+     * GET /connections → 内核当前连接表（含每条连接命中的规则与代理链路）。
+     * 用来确认 TUN 是否真的收到了应用流量、分流是否按预期走代理。
+     */
+    fun connections(): JSONObject? {
+        return try {
+            val request = Request.Builder()
+                .url("http://127.0.0.1:$port/connections")
+                .header("Authorization", "Bearer $secret")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    FileLogger.w("api", "GET /connections 失败：HTTP ${response.code}")
+                    return null
+                }
+                val body = response.body?.string() ?: return null
+                JSONObject(body)
+            }
+        } catch (t: Throwable) {
+            FileLogger.w("api", "GET /connections 异常：${t.javaClass.simpleName}: ${t.message}")
+            null
+        }
+    }
+
+    /**
      * GET /proxies/{name}/delay 测一个节点/分组的延迟。
      * 返回 Pair(延迟毫秒, 错误信息)：成功时 error 为 null，失败时 delay 为 null。
      *
