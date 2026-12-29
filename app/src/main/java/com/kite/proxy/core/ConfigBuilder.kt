@@ -140,6 +140,7 @@ object ConfigBuilder {
         if (proxiesRaw != null) {
             val fake: MutableSet<String> = LinkedHashSet()
             val kept = mutableListOf<Any?>()
+            var hopStripped = 0
             for (p in proxiesRaw) {
                 val pm = p as? Map<*, *> ?: continue
                 val name = pm["name"] as? String ?: ""
@@ -147,6 +148,18 @@ object ConfigBuilder {
                 if (isFakeProxy(name, type)) {
                     fake += name
                 } else {
+                    // ---------- 去掉端口跳跃（v0.1.13 关键修复） ----------
+                    // 真机 core.log 里同一 IP 反复出现不同端口
+                    // （165.227.53.172:32062 → 32594，167.71.151.150:32806 → 32808 → 32179），
+                    // 这是 hysteria2 的 ports 端口跳跃：内核在 23000-33000 范围里随机试端口，
+                    // 全部超时后 "Exiting hop loop"，节点全判死 → 国外站点打不开。
+                    // 而 ports 是 mihomo 独有扩展，v2rayNG / Shadowrocket 等客户端不认它、
+                    // 只用 port 单端口，所以"别的软件正常、这个 App 不行"。
+                    // 这里删掉 ports，强制内核只拨订阅里的 port。
+                    val mutable = p as? MutableMap<String, Any?>
+                    if (mutable != null && mutable.remove("ports") != null) {
+                        hopStripped++
+                    }
                     kept += p
                     realNodes += name
                 }
@@ -154,6 +167,9 @@ object ConfigBuilder {
             if (fake.isNotEmpty()) {
                 FileLogger.w("cfg", "剔除伪节点 ${fake.size} 个：${fake.take(6).joinToString("、")}")
                 root["proxies"] = kept
+            }
+            if (hopStripped > 0) {
+                FileLogger.i("cfg", "已关闭 $hopStripped 个节点的端口跳跃（ports），改用单端口 port 直连")
             }
         }
 
