@@ -18,6 +18,24 @@ import java.security.SecureRandom
  */
 object ConfigBuilder {
     /**
+     * 删除内核的选择缓存（cache.db / cache.db-shm / cache.db-wal）。
+     * 只删选择缓存，不动 Geo 数据和规则集缓存——那两样下载要 13MB。
+     */
+    private fun clearSelectionCache(homeDir: String) {
+        val dir = File(homeDir)
+        for (name in listOf("cache.db", "cache.db-shm", "cache.db-wal")) {
+            val f = File(dir, name)
+            try {
+                if (f.exists() && f.delete()) {
+                    FileLogger.i("cfg", "已清除选择缓存 $name")
+                }
+            } catch (t: Throwable) {
+                FileLogger.w("cfg", "清除 $name 失败：${t.message}")
+            }
+        }
+    }
+
+    /**
      * 真实可用的代理协议。其余（http / socks5 / wireguard 伪装 / unsupported 等）一律剔除。
      */
     private val REAL_PROXY_TYPES = setOf(
@@ -79,6 +97,13 @@ object ConfigBuilder {
             "store-selected" to true,
             "store-fake-ip" to true,
         )
+
+        // ---------- 清掉历史选择缓存 ----------
+        // profile.store-selected=true 会把分组选择写进 cache.db。
+        // 如果上一次连接时选中的是"续费入口"这类伪节点，
+        // 即使本轮配置已把它剔除，内核启动时仍会尝试恢复那个选择 → 出口依旧是死节点。
+        // 这里在生成配置前删掉缓存，让所有组回到"第一个成员"，即自动选择组。
+        clearSelectionCache(homeDir)
 
         // TUN：fd 由 VpnService.establish() 拿到后注入，路由由 Android 层管
         // stack 用 system（gVisor）：mixed 栈在 Android 上对大包/分片支持不稳，

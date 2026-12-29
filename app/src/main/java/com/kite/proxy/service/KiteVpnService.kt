@@ -214,6 +214,29 @@ class KiteVpnService : VpnService() {
                     egress += lf
                 }
             }
+
+            // ---------- 自愈：把 select 组切到自动选择组 ----------
+            // 订阅里 select 组的默认选中项常常是"续费入口"这类死节点，
+            // 直接把每个 select 组切到某个 url-test 组，出口就落到真实节点上了。
+            val autoGroups = groups.filter { proxies.optJSONObject(it)?.optString("type") == "URLTest" }
+            if (autoGroups.isNotEmpty()) {
+                for (g in groups) {
+                    val o = proxies.optJSONObject(g) ?: continue
+                    if (o.optString("type") != "Selector") continue
+                    if (g == "GLOBAL") continue
+                    val now = o.optString("now")
+                    val members = o.optJSONArray("all")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { arr.optString(it) }
+                    } ?: emptyList()
+                    // 当前选中的不是自动组，且自动组在候选列表里 → 切过去
+                    if (now !in autoGroups && autoGroups.any { it in members }) {
+                        val target = autoGroups.first { it in members }
+                        if (api.select(g, target)) {
+                            FileLogger.i("diag", "已把组「$g」从「$now」切换到「$target」")
+                        }
+                    }
+                }
+            }
             if (egress.isEmpty()) {
                 FileLogger.w("diag", "没有找到可测速的出口节点")
             } else {

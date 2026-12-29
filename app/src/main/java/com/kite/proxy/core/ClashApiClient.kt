@@ -2,6 +2,7 @@ package com.kite.proxy.core
 
 import com.kite.proxy.util.FileLogger
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -111,6 +112,39 @@ class ClashApiClient(private val port: Int, private val secret: String) {
             }
         } catch (t: Throwable) {
             Pair(null, "${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    /**
+     * PUT /proxies/{name} 切换某个 select 组当前选中的节点/子组。
+     *
+     * 用途：机场订阅里的主组（🚀 节点选择）默认选中的是订阅文件里第一个成员，
+     * 而那第一个成员经常是"续费入口"这类死节点。连接成功后主动把主组
+     * 切到 url-test 组（自动选择），可以立刻绕过这个坑。
+     */
+    fun select(groupName: String, target: String): Boolean {
+        return try {
+            val url = "http://127.0.0.1:$port/proxies/".toHttpUrl().newBuilder()
+                .addPathSegment(groupName)
+                .build()
+            val body = JSONObject().put("name", target).toString().toByteArray()
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $secret")
+                .header("Content-Type", "application/json")
+                .put(okhttp3.RequestBody.create("application/json".toMediaTypeOrNull(), body))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    true
+                } else {
+                    FileLogger.w("api", "切换组「$groupName」→ $target 失败：HTTP ${response.code}")
+                    false
+                }
+            }
+        } catch (t: Throwable) {
+            FileLogger.w("api", "切换组「$groupName」异常：${t.javaClass.simpleName}: ${t.message}")
+            false
         }
     }
 
