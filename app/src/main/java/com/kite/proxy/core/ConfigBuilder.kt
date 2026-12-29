@@ -98,8 +98,15 @@ object ConfigBuilder {
             root["rules"] = listOf("MATCH,${firstGroupName ?: "DIRECT"}")
         }
 
+        // Geo 数据下载源：默认的 github.com 在国内基本连不上，统一指向 jsDelivr 镜像
+        root["geox-url"] = AssetPrefetcher.GEOX_URL
+
         // ---------- 落盘（保留上一份可用配置） ----------
         val dir = File(homeDir).apply { mkdirs() }
+
+        // 提前把 Geo 数据与规则集下载到 home 目录，避免内核启动时同步联网卡住（详见 AssetPrefetcher）
+        AssetPrefetcher.prepare(root, dir)
+
         val out = File(dir, "config.yaml")
         val bak = File(dir, "config.yaml.bak")
         if (out.exists()) {

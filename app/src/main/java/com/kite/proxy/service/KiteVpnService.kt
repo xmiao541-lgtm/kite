@@ -130,12 +130,13 @@ class KiteVpnService : VpnService() {
         pfd = newPfd
         FileLogger.i("vpn", "TUN 已建立，fd=$fd")
 
-        // 2. 生成运行时配置（覆写 tun/dns/控制面，保留 proxies/rules）
+        // 2. 生成运行时配置（覆写 tun/dns/控制面，保留 proxies/rules；首次会预取 Geo 数据与规则集）
         val home = File(filesDir, "mihomo").apply { mkdirs() }
+        FileLogger.i("vpn", "正在准备 Geo 数据与规则集（首次约 13MB，走镜像下载）…")
         val runtime = ConfigBuilder.build(source, fd, home.absolutePath)
         FileLogger.i("vpn", "配置已生成：${runtime.configPath}（控制端口 ${runtime.port}）")
 
-        // 3. 启动内核（JNI 阻塞调用，直到 ApplyConfig 完成；首次启动可能要下载 Geo 数据）
+        // 3. 启动内核（JNI 阻塞调用，直到 ApplyConfig 完成）
         MihomoEngine.start(home.absolutePath, runtime.configPath)
         kernelStarted = true
         FileLogger.i("vpn", "mihomo 已启动，开始探测 /version（最多 10 秒）")
