@@ -60,16 +60,18 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # 可选：在仓库 Secrets 里配置 KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
-      # 没配置时使用 debug 签名，APK 依然可以直接安装
-      - name: Decode keystore (optional)
+      # 固定 release 签名：密钥在仓库 Secrets 里（KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD）。
+      # 必须存在，否则每次构建都会用 runner 临时生成的 debug 密钥签名，导致新旧包签名不一致、无法覆盖安装。
+      - name: Decode keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kite-release.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/kite-release.jks" >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::缺少 KEYSTORE_BASE64 Secret，拒绝构建（否则会产出无法覆盖安装的包）"
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kite-release.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/kite-release.jks" >> "$GITHUB_ENV"
 
       - name: Build release + debug APK
         env:
@@ -84,6 +86,13 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "dist/kite-${GITHUB_REF_NAME:-manual}.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "dist/kite-debug.apk"
           ls -lh dist
+
+      # 把签名证书指纹打到日志里，方便核对"这次和上次是不是同一把密钥"
+      - name: Verify signature
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "dist/kite-${GITHUB_REF_NAME:-manual}.apk" | tee signature.txt
+          grep -q "CN=Kite" signature.txt || { echo "::error::release APK 不是用固定的 Kite 密钥签名的"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:

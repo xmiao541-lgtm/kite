@@ -12,15 +12,16 @@ android {
         applicationId = "com.kite.proxy"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.4-probe"
+        versionCode = 5
+        versionName = "0.1.5-probe"
         // 优先 arm64（华为 P70 Pro 等现代设备）；需要模拟器时再加 x86_64
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
-    // CI 里通过 Secrets 注入 keystore；没有就退回 debug 签名，保证"没电脑也能出包"
+    // release 必须用固定的签名密钥（CI 里由 Secrets 注入 KEYSTORE_FILE 等环境变量）。
+    // 不允许悄悄退回 debug 签名：那样每次构建的证书都不同，用户无法覆盖安装。
     val ksFile = System.getenv("KEYSTORE_FILE")
     signingConfigs {
         if (!ksFile.isNullOrBlank()) {
@@ -38,10 +39,15 @@ android {
             // 阶段 0 关闭混淆：避免 gomobile 生成的类被裁掉，阶段 7 再开
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = if (!ksFile.isNullOrBlank()) {
-                signingConfigs.getByName("release")
+            if (ksFile.isNullOrBlank()) {
+                // 只有真的要打 release 包时才报错，assembleDebug 不受影响
+                if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
+                    throw GradleException(
+                        "release 构建缺少签名配置：请设置 KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD 环境变量（CI 里来自仓库 Secrets）"
+                    )
+                }
             } else {
-                signingConfigs.getByName("debug")
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }
