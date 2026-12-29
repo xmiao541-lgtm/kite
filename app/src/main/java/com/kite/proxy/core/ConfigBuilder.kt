@@ -207,10 +207,12 @@ object ConfigBuilder {
             root["proxy-groups"] = fixed
         }
 
-        // ---------- 测速 URL：gstatic/Google 在国内必超时，换成国内可达的 ----------
-        // 原配置里 url-test 用 http://www.gstatic.com/generate_204，
-        // 在国内网络下 100% 超时 → 所有节点被判 alive:false → 自动选择组选不出可用节点。
-        fixHealthCheckUrls(root)
+        // ---------- 健康检查 URL：保留订阅原值 ----------
+        // 重要：健康检查请求是通过代理节点发出去的（不是国内直连），
+        // 因此订阅里的 http://www.gstatic.com/generate_204 才是正确选择——
+        // 海外代理访问它稳定返回 204；改成 baidu 反而会因海外 IP 访问百度 80 端口超时
+        // 导致所有节点被误判 alive:false。除非订阅没写 url，才补默认值。
+        ensureHealthCheckUrl(root)
 
         // 没写 rules 时补一条兜底，否则内核无法分流
         val rules = root["rules"] as? List<*>
@@ -257,8 +259,13 @@ object ConfigBuilder {
     /**
      * 保证 rules 里引用的每个代理组都真实存在。
      *
-     * 规则格式：TYPE,payload 或 TYPE,payload,group —— 最后一个逗号后的部分才是组名。
-     * 内置类型（DIRECT/REJECT/REJECT-DROP/PASS/GLOBAL/COMPATIBLE）不需要建组。
+     * 规则格式：
+     *   MATCH,组名                          → 2 段，组名在 parts[1]
+     *   DOMAIN-SUFFIX,xxx,组名,no-resolve    → 4 段，组名在 parts[2]，末尾是规则选项
+     *   GEOIP,CN,组名,no-resolve             → 4 段，组名在 parts[2]，末尾是规则选项
+     *
+     * 必须从后往前跳过 no-resolve 这类规则选项，否则会把「no-resolve」误当成组名
+     * 创建出一个假组（v0.1.9 就是这么污染了 33 个节点的配置）。
      */
     @Suppress("UNCHECKED_CAST")
     private fun ensureRuleGroupsExist(root: MutableMap<String, Any?>, realNodes: List<String>) {
@@ -266,13 +273,16 @@ object ConfigBuilder {
         val groups = root["proxy-groups"] as? List<*> ?: return
         val existing = groups.mapNotNull { (it as? Map<*, *>)?.get("name") as? String }.toMutableSet()
         val builtin = setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "GLOBAL", "COMPATIBLE")
+        val ruleOptions = setOf("no-resolve", "no-resolve-ipv6")
 
         val referenced: MutableSet<String> = LinkedHashSet()
         for (r in rules) {
             val line = r as? String ?: continue
             val parts = line.split(",")
             if (parts.size < 2) continue
-            val target = parts.last().trim()
+            // 从后往前找第一个"不是规则选项"的字段，即为目标组名
+            val target = parts.asReversed().firstOrNull { it.trim().lowercase() !in ruleOptions }?.trim()
+                ?: continue
             if (target.isEmpty() || target in builtin) continue
             referenced.add(target)
         }
@@ -297,46 +307,25 @@ object ConfigBuilder {
     }
 
     /**
-     * 把代理组里的健康检查 URL 换成国内可达的探测地址。
-     *
-     * 订阅模板普遍用 http://www.gstatic.com/generate_204 或
-     * http://cp.cloudflare.com/generate_204 —— 在中国大陆直连必然超时，
-     * mihomo 会把所有节点判成 alive:false（真机日志里 delay:65535ms 就是这个），
-     * url-test 组于是永远选不出可用节点，全局表现就是"连上了但上不了外网"。
-     *
-     * 这里统一换成 http://www.gstatic.com/generate_204 的国内可达替代品：
-     * 优先 cp.cloudflare.com（多数机场配置里本来就能通），
-     * 再退到 baidu 的 204。探测走的是代理自身，所以只要代理能出国就能通。
+     * url-test / fallback 组若没写 url，补一个标准探测地址。
+     * 注意不要覆盖订阅已有的 url：健康检查走代理出站，订阅自带的
+     * http://www.gstatic.com/generate_204 是正确的（海外代理访问稳定 204）。
      */
     @Suppress("UNCHECKED_CAST")
-    private fun fixHealthCheckUrls(root: MutableMap<String, Any?>) {
+    private fun ensureHealthCheckUrl(root: MutableMap<String, Any?>) {
         val groups = root["proxy-groups"] as? List<*> ?: return
-        val replacements = listOf(
-            "http://cp.cloudflare.com/generate_204",
-            "http://www.gstatic.com/generate_204",
-            "http://connectivitycheck.gstatic.com/generate_204",
-        )
         var touched = 0
-        val newGroups = groups.map { g ->
-            val gm = g as? MutableMap<String, Any?> ?: return@map g
+        for (g in groups) {
+            val gm = g as? MutableMap<String, Any?> ?: continue
+            val type = (gm["type"] as? String ?: "").lowercase()
+            if (type != "url-test" && type != "fallback") continue
             val url = gm["url"] as? String
-            if (url != null && url.isNotBlank()) {
-                val low = url.lowercase()
-                // 这些探测地址在国内直连必超时，统一换成百度
-                val bad = low.contains("gstatic.com") || low.contains("cloudflare.com") ||
-                    low.contains("generate_204") || low.contains("captive.apple") ||
-                    low.contains("cp.cloudflare")
-                if (bad && gm["url"] != "http://www.baidu.com") {
-                    gm["url"] = "http://www.baidu.com"
-                    touched++
-                }
+            if (url.isNullOrBlank()) {
+                gm["url"] = "http://www.gstatic.com/generate_204"
+                touched++
             }
-            gm
         }
-        if (touched > 0) {
-            root["proxy-groups"] = newGroups
-            FileLogger.i("cfg", "已替换 $touched 个代理组的健康检查 URL（gstatic → baidu）")
-        }
+        if (touched > 0) FileLogger.i("cfg", "已为 $touched 个代理组补默认健康检查 URL")
     }
 
     private fun dump(root: Map<String, Any?>): String {

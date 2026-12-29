@@ -250,18 +250,16 @@ class KiteVpnService : VpnService() {
                 }
             }
 
-            // ---------- 真实流量测试：这一步才能证明能不能上外网 ----------
-            // 测速只证明节点握手正常；真实请求才能同时验证 TUN 接管、规则命中、出口可用。
-            val probes = listOf(
-                "http://www.gstatic.com/generate_204" to "国外站点(Google)",
-                "http://www.baidu.com" to "国内站点(百度)",
-            )
-            for ((url, label) in probes) {
-                val (code, err) = api.fetchThroughTun(url, 8000)
-                if (code != null) {
-                    FileLogger.i("diag", "真实流量 $label → HTTP $code（链路通）")
+            // ---------- 真实链路测试：对主分组测速（走完整分流链路：组选择 → 出口节点） ----------
+            // 注意不能在 App 进程里直接 OkHttp 发请求：本 App 被 addDisallowedApplication
+            // 排除在 VPN 之外，那样测的是直连而不是代理。用 /proxies/{group}/delay 才是真实链路。
+            val mainGroups = groups.filter { it != "GLOBAL" && it !in autoGroups }.take(3)
+            for (g in mainGroups) {
+                val (delay, err) = api.delay(g, timeoutMs = 8000)
+                if (delay != null) {
+                    FileLogger.i("diag", "真实链路 组「$g」→ 探测成功 ${delay}ms")
                 } else {
-                    FileLogger.w("diag", "真实流量 $label 失败：$err")
+                    FileLogger.w("diag", "真实链路 组「$g」→ 失败：$err")
                 }
             }
         } catch (t: Throwable) {
