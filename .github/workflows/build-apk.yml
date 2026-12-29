@@ -37,7 +37,17 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           ls "$ANDROID_HOME/ndk/27.2.12479018" | head -5
 
+      # 内核 AAR 只在 native/core/*.go 或 go.mod 变化时才需要重编（约 3 分钟）。
+      # 只改 Kotlin 时命中缓存，省掉整个 gomobile 编译。
+      - name: Cache mihomo core AAR
+        id: core-cache
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libclash.aar
+          key: libclash-aar-${{ runner.os }}-${{ hashFiles('native/core/*.go', 'native/core/go.mod', 'native/core/go.sum') }}
+
       - name: Build mihomo core (libclash.aar)
+        if: steps.core-cache.outputs.cache-hit != 'true'
         run: |
           set -e
           export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.2.12479018}"
@@ -50,8 +60,8 @@ jobs:
           # 新版 gomobile 要求 x/mobile 出现在当前模块依赖图里，用 tool 指令固定下来
           go get -tool golang.org/x/mobile/cmd/gobind@latest
           go mod tidy
-          gomobile bind -v -target=android/arm64 -androidapi 29 -tags with_gvisor \
-            -ldflags="-s -w -X github.com/metacubex/mihomo/constant.Version=v1.19.32 -extldflags=-Wl,-z,max-page-size=16384" \
+          gomobile bind -v -target=android/arm64 -androidapi 29 \
+            -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" \
             -o ../../app/libs/libclash.aar .
           ls -lh ../../app/libs/libclash.aar
 
@@ -73,18 +83,17 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kite-release.jks"
           echo "KEYSTORE_FILE=$RUNNER_TEMP/kite-release.jks" >> "$GITHUB_ENV"
 
-      - name: Build release + debug APK
+      - name: Build release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle :app:assembleRelease :app:assembleDebug --no-daemon --stacktrace
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
 
       - name: Collect APK
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/kite-${GITHUB_REF_NAME:-manual}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/kite-debug.apk"
           ls -lh dist
 
       # 把签名证书指纹打到日志里，方便核对"这次和上次是不是同一把密钥"

@@ -45,9 +45,10 @@ class KiteVpnService : VpnService() {
 
         private const val CHANNEL_ID = "kite_vpn"
         private const val NOTIF_ID = 1001
-        private const val TUN_MTU = 9000
+        private const val TUN_MTU = 1500
         private const val TUN_ADDR = "172.19.0.1"
-        private const val TUN_DNS = "172.19.0.2"
+        // DNS 指向 TUN 本机地址（而非 172.19.0.2），确保 DNS 包一定被 gVisor netstack 接收
+        private const val TUN_DNS = "172.19.0.1"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -140,11 +141,6 @@ class KiteVpnService : VpnService() {
             .setMtu(TUN_MTU)
             .addAddress(TUN_ADDR, 30)
             .addRoute("0.0.0.0", 0)
-            // IPv6 也必须进 TUN：只加 IPv4 路由时，App 的 IPv6 流量会绕过 VPN 直连，
-            // 表现为国内站正常、国外站打不开（且有泄漏）。内核侧 dns.ipv6=false，
-            // 这里捕获 v6 只是为了不让它绕行，实际解析仍走 fake-ip 的 IPv4。
-            .addAddress("fdfe:dcba:9876::1", 126)
-            .addRoute("::", 0)
             .addDnsServer(TUN_DNS)
             .setBlocking(false)
             .setMetered(false)
@@ -156,11 +152,10 @@ class KiteVpnService : VpnService() {
         pfd = newPfd
         FileLogger.i("vpn", "TUN 已建立，fd=$fd")
 
-        // 2. 生成运行时配置（覆写 tun/dns/控制面，保留 proxies/rules；首次会预取 Geo 数据与规则集）
+        // 2. 生成运行时配置（只取订阅里的节点，其余由 Kite 自控生成）
         val home = File(filesDir, "mihomo").apply { mkdirs() }
-        FileLogger.i("vpn", "正在准备 Geo 数据与规则集（首次约 13MB，走镜像下载）…")
         val runtime = ConfigBuilder.build(source, fd, home.absolutePath)
-        FileLogger.i("vpn", "配置已生成：${runtime.configPath}（控制端口 ${runtime.port}）")
+        FileLogger.i("vpn", "配置已生成：${runtime.nodeCount} 个节点（控制端口 ${runtime.port}）")
 
         // 3. 启动内核（JNI 阻塞调用，直到 ApplyConfig 完成）
         MihomoEngine.start(home.absolutePath, runtime.configPath)
@@ -184,162 +179,44 @@ class KiteVpnService : VpnService() {
         updateNotification("已连接 · 内核 $version")
         FileLogger.i("vpn", "连接成功，内核版本 $version")
 
-        // 5. 连接后自诊断（不阻塞连接流程）：当前出口节点是谁、这个节点能不能通
-        scope.launch { runDiagnostics(api) }
+        // 5. 连接后出口自检（不阻塞连接流程）
+        scope.launch { checkEgress(api) }
     }
 
-    /** 连接后的自诊断：把每个分组的当前选择、出口节点、节点测速写进日志，用来区分"链路问题"还是"节点本身不通" */
-    private suspend fun runDiagnostics(api: ClashApiClient) {
+    /** 连接后出口自检：确认 AUTO 选中的节点能访问 Google，并输出连接表验证 TUN 分流。 */
+    private suspend fun checkEgress(api: ClashApiClient) {
         try {
-            val proxies = api.proxies() ?: run {
-                FileLogger.w("diag", "读取 /proxies 失败，跳过诊断")
-                return
-            }
-            val groupTypes = setOf("Selector", "URLTest", "Fallback", "LoadBalance")
-            val names = proxies.keys().asSequence().toList()
-            val groups = names.filter { proxies.optJSONObject(it)?.optString("type") in groupTypes }
-            FileLogger.i("diag", "分组 ${groups.size} 个：${groups.joinToString("、")}")
+            val proxies = api.proxies()
+            val auto = proxies?.optJSONObject("AUTO")
+            val main = proxies?.optJSONObject("PROXY")
+            FileLogger.i(
+                "diag",
+                "出口组 PROXY → ${main?.optString("now").orEmpty()}，" +
+                    "AUTO → ${auto?.optString("now").orEmpty()}"
+            )
+            val (d, err) = api.delay(
+                "AUTO",
+                testUrl = "https://www.google.com/generate_204",
+                timeoutMs = 8000,
+            )
+            if (d != null) FileLogger.i("diag", "Google 出口自检：可达 ${d}ms")
+            else FileLogger.w("diag", "Google 出口自检：失败 $err")
 
-            // 从分组一路跟到最终的叶子节点（例如 便宜机场 → 自动选择 → 美国-HY2-35）
-            fun leaf(name: String, depth: Int = 0): String {
-                if (depth > 6) return name
-                val o = proxies.optJSONObject(name) ?: return name
-                val now = o.optString("now")
-                return if (o.optString("type") in groupTypes && now.isNotEmpty()) leaf(now, depth + 1) else name
-            }
-
-            val egress = LinkedHashSet<String>()
-            for (g in groups) {
-                val o = proxies.optJSONObject(g) ?: continue
-                val now = o.optString("now").ifEmpty { "?" }
-                val lf = leaf(g)
-                FileLogger.i("diag", "分组「$g」(${o.optString("type")}) 当前 → $now（出口：$lf）")
-                // GLOBAL 只是默认分组，规则分流不走它，跳过
-                if (g != "GLOBAL" && lf.isNotEmpty() && proxies.optJSONObject(lf)?.optString("type") !in groupTypes) {
-                    egress += lf
-                }
-            }
-
-            // ---------- 自愈：把 select 组切到真正能用的出口 ----------
-            // v0.1.10 的做法是"把所有 select 组切到某个 url-test 组"，但有三个坑：
-            //  1. PUT /proxies/{group} 只接受该组 all 列表里的值。目标 url-test 组如果
-            //     不在该组成员里，接口返回 400 {"message":"proxy not exist"}，切换静默失败。
-            //  2. 就算切成功，url-test 组里可能一个活节点都没有（全部 alive:false），
-            //     此时内核仍会落到列表第一个死节点，流量还是不通。
-            //  3. GLOBAL 是内核内置组，不参与规则分流，切它没有意义。
-            //
-            // 现在改成：先按"分组测速"找出真正能通的出口，再把每个 select 组直接指向它。
-            val pickable = groups.filter { it != "GLOBAL" }.filter { g ->
-                val o = proxies.optJSONObject(g) ?: return@filter false
-                o.optString("type") in groupTypes
-            }
-
-            // 逐个候选分组做真实链路测速（走的是"组当前选择 → 叶子节点"的完整链路）
-            var bestGroup: String? = null
-            var bestDelay = Int.MAX_VALUE
-            for (g in pickable) {
-                val (d, err) = api.delay(g, timeoutMs = 8000)
-                if (d != null && d < bestDelay) {
-                    bestDelay = d
-                    bestGroup = g
-                    FileLogger.i("diag", "候选组「$g」链路可用 ${d}ms")
-                } else {
-                    FileLogger.w("diag", "候选组「$g」链路不通：$err")
-                }
-            }
-
-            val chosen = bestGroup
-            if (chosen == null) {
-                FileLogger.w("diag", "所有分组链路均不通，请检查节点是否可用/订阅是否过期")
-            } else {
-                FileLogger.i("diag", "选定可用出口组：「$chosen」（${bestDelay}ms）")
-                // 把所有 select 组都指向这个可用组
-                for (g in groups) {
-                    val o = proxies.optJSONObject(g) ?: continue
-                    if (o.optString("type") != "Selector") continue
-                    if (g == "GLOBAL") continue
-                    val now = o.optString("now")
-                    val members = o.optJSONArray("all")?.let { arr ->
-                        (0 until arr.length()).mapNotNull { arr.optString(it) }
-                    } ?: emptyList()
-                    // 目标必须在这个组的候选列表里，否则 PUT 会 400
-                    if (chosen !in members) {
-                        FileLogger.w("diag", "组「$g」候选里没有「$chosen」，跳过切换")
-                        continue
-                    }
-                    if (now == chosen) continue
-                    if (api.select(g, chosen)) {
-                        FileLogger.i("diag", "已把组「$g」从「$now」切换到「$chosen」")
-                    }
-                }
-            }
-            if (egress.isEmpty()) {
-                FileLogger.w("diag", "没有找到可测速的出口节点")
-            }
-
-            // ---------- 节点存活普查 ----------
-            // 分组测速只测当前出口，分不清"个别节点死"还是"全部节点死"。
-            // 对自动组做一次全成员测速，日志里看活节点数量与协议分布。
-            val censusGroup = pickable.firstOrNull()
-            if (censusGroup != null) {
-                val results = api.groupDelay(censusGroup)
-                if (results == null) {
-                    FileLogger.w("diag", "节点普查失败（group delay 接口无响应）")
-                } else {
-                    val alive = results.filter { it.value > 0 }.entries.sortedBy { it.value }
-                    FileLogger.i(
-                        "diag",
-                        "节点普查「$censusGroup」：${alive.size}/${results.size} 存活" +
-                            if (alive.isEmpty()) "" else "，最快 " + alive.take(5)
-                                .joinToString("、") { "${it.key} ${it.value}ms" }
-                    )
-                }
-            }
-
-            // ---------- TUN 数据面自检（v0.1.14） ----------
-            // 控制面测速通过 ≠ 用户流量能出去：分组测速走的是内核自己的出站 socket，
-            // 不经过 TUN。这里直接把用户真实会访问的域名交给内核做一次"按规则分流"的
-            // 完整链路测试，能区分「节点不通」和「TUN/规则没把流量交给代理」。
-            for (host in listOf("www.google.com", "www.youtube.com")) {
-                val (d, err) = api.delay(
-                    chosen ?: "GLOBAL",
-                    testUrl = "https://$host/generate_204",
-                    timeoutMs = 8000
-                )
-                if (d != null) {
-                    FileLogger.i("diag", "数据面自检 https://$host → 可达 ${d}ms")
-                } else {
-                    FileLogger.w("diag", "数据面自检 https://$host → 失败：$err")
-                }
-            }
-            // 读一次内核的连接表，确认 TUN 真的收到了应用流量
-            val conns = api.connections()
-            if (conns == null) {
-                FileLogger.w("diag", "读取 /connections 失败（无法确认 TUN 是否收到流量）")
-            } else {
-                val total = conns.optInt("downloadTotal", -1)
-                val upload = conns.optInt("uploadTotal", -1)
-                val arr = conns.optJSONArray("connections")
-                val n = arr?.length() ?: 0
-                FileLogger.i(
-                    "diag",
-                    "连接表：活跃 $n 条，累计上行 $upload / 下行 $total 字节"
-                )
-                // 列出前 5 条连接的目标，判断分流是否正确
-                if (arr != null) {
-                    for (i in 0 until minOf(5, arr.length())) {
-                        val c = arr.optJSONObject(i) ?: continue
-                        val host = c.optJSONObject("metadata")?.optString("host").orEmpty()
-                        val chain = c.optJSONArray("chains")?.let { a ->
-                            (0 until a.length()).joinToString("→") { a.optString(it) }
-                        }.orEmpty()
-                        val rule = c.optString("rule").orEmpty()
-                        FileLogger.i("diag", "  连接[$i] $host 规则=$rule 链路=$chain")
-                    }
+            val conns = api.connections() ?: return
+            val arr = conns.optJSONArray("connections")
+            FileLogger.i("diag", "连接表：活跃 ${arr?.length() ?: 0} 条")
+            if (arr != null) {
+                for (i in 0 until minOf(5, arr.length())) {
+                    val c = arr.optJSONObject(i) ?: continue
+                    val host = c.optJSONObject("metadata")?.optString("host").orEmpty()
+                    val chain = c.optJSONArray("chains")?.let { a ->
+                        (0 until a.length()).joinToString("→") { a.optString(it) }
+                    }.orEmpty()
+                    FileLogger.i("diag", "  连接[$i] $host 规则=${c.optString("rule")} 链路=$chain")
                 }
             }
         } catch (t: Throwable) {
-            FileLogger.w("diag", "诊断异常：${t.javaClass.simpleName}: ${t.message}")
+            FileLogger.w("diag", "自检异常：${t.javaClass.simpleName}: ${t.message}")
         }
     }
 

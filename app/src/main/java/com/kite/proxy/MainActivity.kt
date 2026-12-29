@@ -146,7 +146,7 @@ private fun ProbeScreen() {
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Kite · 阶段 0 探针") }) }
+        topBar = { TopAppBar(title = { Text("Kite · 代理") }) }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -169,7 +169,7 @@ private fun ProbeScreen() {
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "链路：VpnService → TUN fd → mihomo → fake-ip DNS",
+                        text = "链路：TUN → mihomo → AUTO 自动选节点 · 国外流量走代理",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -199,7 +199,7 @@ private fun ProbeScreen() {
                                     return@launch
                                 }
                                 val fetched = SourceLoader.load(raw)
-                                // 阶段 0 只认 Clash YAML；base64 包裹的 YAML 也顺手解一下
+                                // 只认 Clash YAML；base64 包裹的 YAML 也顺手解一下
                                 val yaml = when {
                                     fetched.contains("proxies:") -> fetched
                                     else -> try {
@@ -209,7 +209,7 @@ private fun ProbeScreen() {
                                         null
                                     }
                                 } ?: run {
-                                    message = "阶段 0 仅支持 Clash YAML（含 proxies: 段）或返回 YAML 的订阅链接；单节点链接与二维码在阶段 2 支持"
+                                    message = "仅支持 Clash YAML 订阅（含 proxies: 段）或返回 YAML 的订阅链接"
                                     return@launch
                                 }
                                 File(context.filesDir, "probe-source.yaml").writeText(yaml)
@@ -236,51 +236,51 @@ private fun ProbeScreen() {
                 OutlinedButton(
                     onClick = {
                         try {
-                            val sb = StringBuilder()
-                            sb.appendLine("===== Kite 诊断导出 =====")
-                            sb.appendLine("时间: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date())}")
-                            sb.appendLine("状态: $state")
-                            sb.appendLine()
-                            sb.appendLine("===== 内核日志 (core.log 最后80行) =====")
-                            val kiteLog = File(context.filesDir, "mihomo/logs/core.log")
-                            if (kiteLog.exists()) sb.appendLine(kiteLog.readLines().takeLast(80).joinToString("\n")) else sb.appendLine("（无）")
-                            sb.appendLine()
-                            sb.appendLine("===== 运行日志 (kite.log 最后60行) =====")
-                            val coreLog = File(context.filesDir, "logs/kite.log")
-                            if (coreLog.exists()) sb.appendLine(coreLog.readLines().takeLast(60).joinToString("\n")) else sb.appendLine("（无）")
-                            sb.appendLine()
-                            sb.appendLine("===== 运行时配置 dns/tun 段（不含节点凭据） =====")
-                            val cfg = File(context.filesDir, "mihomo/config.yaml")
-                            if (cfg.exists()) {
-                                var inSection = false
-                                for (line in cfg.readLines()) {
-                                    if (line.matches(Regex("^(dns|tun):.*"))) inSection = true
-                                    else if (line.matches(Regex("^[A-Za-z_-]+:.*"))) inSection = false
-                                    if (inSection) sb.appendLine(line)
-                                }
-                            } else sb.appendLine("（无）")
+                            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA)
+                            val kiteAll = File(context.filesDir, "logs/kite.log").readText()
+                            val coreAll = File(context.filesDir, "mihomo/logs/core.log").readText()
+                            val cfgAll = File(context.filesDir, "mihomo/config.yaml").readText()
 
-                            val text = sb.toString()
-
-                            // 1) 复制到剪贴板：最稳，不受存储权限限制
-                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                            cm?.setPrimaryClip(
-                                android.content.ClipData.newPlainText("kite-log", text.take(900_000))
-                            )
-
-                            // 2) 同时落盘到 App 外部目录（无需权限），文件管理器可找到
+                            // 完整版落盘（需要细查时取）
+                            val full = StringBuilder()
+                                .appendLine("===== Kite 诊断导出（完整）=====")
+                                .appendLine("时间: ${fmt.format(java.util.Date())}  状态: $state")
+                                .appendLine("===== 运行日志 =====").appendLine(kiteAll)
+                                .appendLine("===== 内核日志 =====").appendLine(coreAll)
+                                .appendLine("===== 配置 =====").appendLine(cfgAll)
+                                .toString()
                             val ext = context.getExternalFilesDir(null)
-                            var savedPath = "（仅剪贴板）"
-                            if (ext != null) {
-                                val out = File(ext, "kite-log.txt")
+                            val savedPath = if (ext != null) {
+                                val out = File(ext, "kite-log-full.txt")
                                 out.parentFile?.mkdirs()
-                                out.writeText(text)
-                                savedPath = out.absolutePath
-                            }
-                            FileLogger.i(
-                                "ui",
-                                "诊断已导出：已复制到剪贴板（${text.length / 1024} KB），文件 $savedPath"
-                            )
+                                out.writeText(full)
+                                out.absolutePath
+                            } else "（无外部目录）"
+
+                            // 剪贴板版：只取最近日志 + 省略节点明细的配置，避免粘贴时被截断
+                            var skipProxies = false
+                            val cfgBrief = cfgAll.lines().filter { line ->
+                                when {
+                                    line == "proxies:" -> { skipProxies = true; false }
+                                    skipProxies && (line.startsWith("  - ") || line.startsWith("    ")) -> false
+                                    skipProxies -> { skipProxies = false; true }
+                                    else -> true
+                                }
+                            }.joinToString("\n")
+                            val brief = StringBuilder()
+                                .appendLine("===== Kite 诊断（精简，完整版见 $savedPath）=====")
+                                .appendLine("时间: ${fmt.format(java.util.Date())}  状态: $state")
+                                .appendLine("===== 运行日志（最后 50 行）=====")
+                                .appendLine(kiteAll.lines().takeLast(50).joinToString("\n"))
+                                .appendLine("===== 内核日志（最后 30 行）=====")
+                                .appendLine(coreAll.lines().takeLast(30).joinToString("\n"))
+                                .appendLine("===== 配置（省略节点明细）=====")
+                                .appendLine(cfgBrief)
+                                .toString()
+
+                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("kite-log", brief))
+                            FileLogger.i("ui", "诊断已复制（精简 ${brief.length / 1024} KB），完整版：$savedPath")
                         } catch (t: Throwable) {
                             FileLogger.e("ui", "导出诊断失败", t)
                         }
