@@ -63,6 +63,10 @@ class KiteVpnService : VpnService() {
     /** 内核停止线程还在跑（用于给 stopSelf 一个等待上限，避免 TUN 一直挂着） */
     private val kernelStopping = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    /** 通知是否已经撤过（doStop/onDestroy 会重复调用，避免重复打日志） */
+    @Volatile
+    private var notifRemoved = false
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
@@ -179,7 +183,7 @@ class KiteVpnService : VpnService() {
         scope.launch { runDiagnostics(api) }
     }
 
-    /** 连接后的自诊断：把分组选择、出口节点、节点测速写进日志，用来区分"链路问题"还是"节点本身不通" */
+    /** 连接后的自诊断：把每个分组的当前选择、出口节点、节点测速写进日志，用来区分"链路问题"还是"节点本身不通" */
     private suspend fun runDiagnostics(api: ClashApiClient) {
         try {
             val proxies = api.proxies() ?: run {
@@ -187,13 +191,11 @@ class KiteVpnService : VpnService() {
                 return
             }
             val groupTypes = setOf("Selector", "URLTest", "Fallback", "LoadBalance")
-            fun isGroup(name: String): Boolean =
-                proxies.optJSONObject(name)?.optString("type") in groupTypes
+            val names = proxies.keys().asSequence().toList()
+            val groups = names.filter { proxies.optJSONObject(it)?.optString("type") in groupTypes }
+            FileLogger.i("diag", "分组 ${groups.size} 个：${groups.joinToString("、")}")
 
-            val groupNames = proxies.keys().asSequence().filter { isGroup(it) }.toList()
-            FileLogger.i("diag", "分组 ${groupNames.size} 个：${groupNames.joinToString("、")}")
-
-            // 从分组一路跟到最终的叶子节点（例如 节点选择 → 自动选择 → 某个具体节点）
+            // 从分组一路跟到最终的叶子节点（例如 便宜机场 → 自动选择 → 美国-HY2-35）
             fun leaf(name: String, depth: Int = 0): String {
                 if (depth > 6) return name
                 val o = proxies.optJSONObject(name) ?: return name
@@ -201,19 +203,28 @@ class KiteVpnService : VpnService() {
                 return if (o.optString("type") in groupTypes && now.isNotEmpty()) leaf(now, depth + 1) else name
             }
 
-            for (g in listOf("🚀 节点选择", "♻️ 自动选择", "🐟 漏网之鱼")) {
-                if (isGroup(g)) {
-                    FileLogger.i("diag", "分组「$g」当前 → ${proxies.optJSONObject(g)?.optString("now").orEmpty()}")
+            val egress = LinkedHashSet<String>()
+            for (g in groups) {
+                val o = proxies.optJSONObject(g) ?: continue
+                val now = o.optString("now").ifEmpty { "?" }
+                val lf = leaf(g)
+                FileLogger.i("diag", "分组「$g」(${o.optString("type")}) 当前 → $now（出口：$lf）")
+                // GLOBAL 只是默认分组，规则分流不走它，跳过
+                if (g != "GLOBAL" && lf.isNotEmpty() && proxies.optJSONObject(lf)?.optString("type") !in groupTypes) {
+                    egress += lf
                 }
             }
-            val start = if (isGroup("🚀 节点选择")) "🚀 节点选择" else groupNames.firstOrNull() ?: return
-            val node = leaf(start)
-            FileLogger.i("diag", "最终出口节点：$node，开始测速…")
-            val (delay, err) = api.delay(node)
-            if (delay != null) {
-                FileLogger.i("diag", "节点「$node」测速成功：${delay}ms")
-            } else {
-                FileLogger.w("diag", "节点「$node」测速失败：$err")
+            if (egress.isEmpty()) {
+                FileLogger.w("diag", "没有找到可测速的出口节点")
+                return
+            }
+            for (node in egress.take(4)) {
+                val (delay, err) = api.delay(node)
+                if (delay != null) {
+                    FileLogger.i("diag", "出口节点「$node」测速成功：${delay}ms")
+                } else {
+                    FileLogger.w("diag", "出口节点「$node」测速失败：$err")
+                }
             }
         } catch (t: Throwable) {
             FileLogger.w("diag", "诊断异常：${t.javaClass.simpleName}: ${t.message}")
@@ -224,20 +235,32 @@ class KiteVpnService : VpnService() {
         withContext(Dispatchers.IO) { doStop() }
     }
 
-    /** 立即移除通知：前台通知和普通通知都撤掉（部分系统上 stopForeground 撤不掉被 notify 更新过的通知） */
+    /** 立即移除通知：stopForeground(REMOVE) + 显式 cancel，并把剩余通知数写进日志 */
     private fun removeNotificationNow() {
+        if (notifRemoved) return
+        notifRemoved = true
         try {
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {
         }
         try {
-            NotificationManagerCompat.from(this).cancel(NOTIF_ID)
+            stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {
         }
         try {
             getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
         } catch (_: Throwable) {
         }
+        try {
+            NotificationManagerCompat.from(this).cancel(NOTIF_ID)
+        } catch (_: Throwable) {
+        }
+        val left = try {
+            getSystemService(NotificationManager::class.java).activeNotifications?.size ?: -1
+        } catch (_: Throwable) {
+            -2
+        }
+        FileLogger.i("vpn", "通知已撤除（本应用剩余通知数：$left）")
     }
 
     /** 幂等：撤通知 → 关 TUN fd → 后台线程停内核 → 状态置为未连接。不会阻塞主线程。 */
@@ -327,13 +350,19 @@ class KiteVpnService : VpnService() {
         } else {
             0
         }
+        notifRemoved = false
         ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
     }
 
+    /**
+     * 更新通知文字：再次调用 startForeground（同一 id）而不是 NotificationManager.notify()。
+     * 用 notify() 会把前台服务通知"降级"成普通通知，部分系统（如 HarmonyOS）之后 stopForeground 就撤不掉了。
+     */
     private fun updateNotification(text: String) {
         try {
-            NotificationManagerCompat.from(this).notify(NOTIF_ID, buildNotification(text))
-        } catch (_: Throwable) {
+            startForegroundCompat(text)
+        } catch (t: Throwable) {
+            FileLogger.w("vpn", "更新通知失败：${t.javaClass.simpleName}: ${t.message}")
         }
     }
 }
