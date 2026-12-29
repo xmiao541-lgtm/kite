@@ -45,7 +45,7 @@ class KiteVpnService : VpnService() {
 
         private const val CHANNEL_ID = "kite_vpn"
         private const val NOTIF_ID = 1001
-        private const val TUN_MTU = 9000
+        private const val TUN_MTU = 1500
         private const val TUN_ADDR = "172.19.0.1"
         private const val TUN_DNS = "172.19.0.2"
     }
@@ -216,14 +216,29 @@ class KiteVpnService : VpnService() {
             }
             if (egress.isEmpty()) {
                 FileLogger.w("diag", "没有找到可测速的出口节点")
-                return
+            } else {
+                for (node in egress.take(4)) {
+                    val (delay, err) = api.delay(node)
+                    if (delay != null) {
+                        FileLogger.i("diag", "出口节点「$node」测速成功：${delay}ms")
+                    } else {
+                        FileLogger.w("diag", "出口节点「$node」测速失败：$err")
+                    }
+                }
             }
-            for (node in egress.take(4)) {
-                val (delay, err) = api.delay(node)
-                if (delay != null) {
-                    FileLogger.i("diag", "出口节点「$node」测速成功：${delay}ms")
+
+            // ---------- 真实流量测试：这一步才能证明能不能上外网 ----------
+            // 测速只证明节点握手正常；真实请求才能同时验证 TUN 接管、规则命中、出口可用。
+            val probes = listOf(
+                "http://www.gstatic.com/generate_204" to "国外站点(Google)",
+                "http://www.baidu.com" to "国内站点(百度)",
+            )
+            for ((url, label) in probes) {
+                val (code, err) = api.fetchThroughTun(url, 8000)
+                if (code != null) {
+                    FileLogger.i("diag", "真实流量 $label → HTTP $code（链路通）")
                 } else {
-                    FileLogger.w("diag", "出口节点「$node」测速失败：$err")
+                    FileLogger.w("diag", "真实流量 $label 失败：$err")
                 }
             }
         } catch (t: Throwable) {

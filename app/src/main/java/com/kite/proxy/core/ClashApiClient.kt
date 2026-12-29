@@ -75,10 +75,14 @@ class ClashApiClient(private val port: Int, private val secret: String) {
     /**
      * GET /proxies/{name}/delay 测一个节点的延迟。
      * 返回 Pair(延迟毫秒, 错误信息)：成功时 error 为 null，失败时 delay 为 null。
+     *
+     * 默认探测地址改成 http://www.baidu.com：订阅模板惯用的
+     * gstatic.com/generate_204 在国内直连必超时（真机日志 delay:65535ms），
+     * 会把所有节点误判成 alive:false。
      */
     fun delay(
         name: String,
-        testUrl: String = "http://www.gstatic.com/generate_204",
+        testUrl: String = "http://www.baidu.com",
         timeoutMs: Int = 5000,
     ): Pair<Int?, String?> {
         return try {
@@ -104,6 +108,40 @@ class ClashApiClient(private val port: Int, private val secret: String) {
                 }
                 val d = runCatching { JSONObject(body).optInt("delay", -1) }.getOrDefault(-1)
                 if (d > 0) Pair(d, null) else Pair(null, "响应里没有 delay：${body.take(80)}")
+            }
+        } catch (t: Throwable) {
+            Pair(null, "${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    /**
+     * 用 mihomo 的控制面发一个真实 HTTP 请求，验证"这台设备能不能真的通过代理访问外网"。
+     *
+     * mihomo 的控制面支持 /proxies/{name}/… 之外的接口不便直接用，
+     * 但它内建了一个"任意 URL 代理请求"的能力：把目标 URL 作为 query 传给控制面
+     * 并不存在，因此这里改走它暴露的 mixed-port 不合适（我们把 mixed-port 置 0 了）。
+     *
+     * 所以这里用最直接的办法：用 OkHttp 通过 TUN（因为本 App 不在 disallowed 列表之外时，
+     * 它的 socket 走系统路由 → 被本 App 自己的 VPN 接管 → 进入 mihomo TUN → 出代理）。
+     * 这样一次请求就能同时验证：TUN 是否通 + 规则是否命中 + 出口节点是否可用。
+     */
+    fun fetchThroughTun(url: String, timeoutMs: Int = 8000): Pair<Int?, String?> {
+        return try {
+            val c = client.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs + 2000L, TimeUnit.MILLISECONDS)
+                .proxy(okhttp3.Proxy.NO_PROXY)
+                .build()
+            val request = Request.Builder().url(url).build()
+            c.newCall(request).execute().use { response ->
+                val code = response.code
+                val body = response.body?.string().orEmpty()
+                if (code in 200..399) {
+                    Pair(code, null)
+                } else {
+                    Pair(code, "HTTP $code")
+                }
             }
         } catch (t: Throwable) {
             Pair(null, "${t.javaClass.simpleName}: ${t.message}")
