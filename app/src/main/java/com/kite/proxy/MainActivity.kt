@@ -241,17 +241,24 @@ private fun ProbeScreen() {
                             sb.appendLine("时间: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date())}")
                             sb.appendLine("状态: $state")
                             sb.appendLine()
-                            sb.appendLine("===== 运行日志 (kite.log 全量) =====")
+                            sb.appendLine("===== 运行日志 (kite.log 最后200行) =====")
                             val kiteLog = File(context.filesDir, "logs/kite.log")
-                            if (kiteLog.exists()) sb.appendLine(kiteLog.readText()) else sb.appendLine("（无）")
+                            if (kiteLog.exists()) sb.appendLine(kiteLog.readLines().takeLast(200).joinToString("\n")) else sb.appendLine("（无）")
                             sb.appendLine()
-                            sb.appendLine("===== 内核日志 (core.log 全量) =====")
+                            sb.appendLine("===== 内核日志 (core.log 最后200行) =====")
                             val coreLog = File(context.filesDir, "mihomo/logs/core.log")
-                            if (coreLog.exists()) sb.appendLine(coreLog.readText()) else sb.appendLine("（无）")
+                            if (coreLog.exists()) sb.appendLine(coreLog.readLines().takeLast(200).joinToString("\n")) else sb.appendLine("（无）")
                             sb.appendLine()
-                            sb.appendLine("===== 生成的运行时配置 (config.yaml) =====")
+                            sb.appendLine("===== 运行时配置 dns/tun 段（不含节点凭据） =====")
                             val cfg = File(context.filesDir, "mihomo/config.yaml")
-                            if (cfg.exists()) sb.appendLine(cfg.readText()) else sb.appendLine("（无）")
+                            if (cfg.exists()) {
+                                var inSection = false
+                                for (line in cfg.readLines()) {
+                                    if (line.matches(Regex("^(dns|tun):.*"))) inSection = true
+                                    else if (line.matches(Regex("^[A-Za-z_-]+:.*"))) inSection = false
+                                    if (inSection) sb.appendLine(line)
+                                }
+                            } else sb.appendLine("（无）")
 
                             val text = sb.toString()
 

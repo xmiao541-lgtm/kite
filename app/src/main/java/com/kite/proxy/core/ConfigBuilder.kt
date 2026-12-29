@@ -390,14 +390,38 @@ object ConfigBuilder {
             dns["listen"] = listen.replace("127.0.0.1", "0.0.0.0")
             added += "listen(127.0.0.1→0.0.0.0)"
         }
-        if (dns["enhanced-mode"] == null) {
+        // TUN 场景强制 fake-ip：订阅若写 redir-host，App 拿到真实 IP 后
+        // 域名规则全部失效、只能靠 GEOIP/MATCH，国外流量落错组打不开。
+        // 成熟客户端（FlClash/CMFA）在 TUN 下都覆写为 fake-ip，这里照做，
+        // 并把订阅原值记进日志方便排查。
+        val origMode = dns["enhanced-mode"]
+        if (origMode != "fake-ip") {
             dns["enhanced-mode"] = "fake-ip"
-            added += "enhanced-mode"
+            added += "enhanced-mode($origMode→fake-ip)"
         }
-        if (dns["fake-ip-range"] == null && dns["enhanced-mode"] == "fake-ip") {
+        if (dns["fake-ip-range"] == null) {
             dns["fake-ip-range"] = "198.18.0.1/16"
             added += "fake-ip-range"
         }
+        if (dns["fake-ip-filter"] == null) {
+            dns["fake-ip-filter"] = listOf(
+                "*.lan", "*.local", "*.localhost", "+.push.apple.com",
+                "time.*.com", "ntp.*.com", "*.ntp.org",
+            )
+            added += "fake-ip-filter"
+        }
+        // respect-rules=true 时 DNS 查询本身也要走规则分流，国外 DoH
+        // nameserver 会先经代理组出去，组里首节点不通时 DNS 全挂，
+        // 表现为所有国外站打不开。关掉它，DNS 直连解析、流量再分流。
+        if (dns["respect-rules"] == true) {
+            dns["respect-rules"] = false
+            added += "respect-rules(true→false)"
+        }
+        if (dns["ipv6"] != false) {
+            dns["ipv6"] = false
+            added += "ipv6(false)"
+        }
+        FileLogger.i("cfg", "DNS nameserver=${dns["nameserver"]} proxy-server-nameserver=${dns["proxy-server-nameserver"]}")
         // 记录保留了哪些关键分流项，方便排查
         for (key in listOf(
             "nameserver-policy", "respect-rules", "nameserver",
