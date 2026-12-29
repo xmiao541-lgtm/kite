@@ -28,7 +28,12 @@ object SourceLoader {
                 .header("User-Agent", "clash.meta")
                 .build()
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("订阅拉取失败：HTTP ${response.code}")
+                if (!response.isSuccessful) {
+                    // 把服务端返回的正文（如 {"message":"token is error"}）带出来，方便判断是链接失效还是客户端问题
+                    val body = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                    val brief = body.replace(Regex("\\s+"), " ").trim().take(160)
+                    error("订阅拉取失败：HTTP ${response.code}" + if (brief.isNotEmpty()) "（$brief）" else "")
+                }
                 response.body?.string() ?: error("订阅返回空内容")
             }
         } else {
