@@ -57,12 +57,12 @@ object ConfigBuilder {
         val seen = HashSet<String>()
         var skipped = 0
         for (item in rawProxies) {
-            val pm = item as? Map<*, *> ?: run { skipped++; continue }
-            val name = pm["name"] as? String ?: run { skipped++; continue }
+            val pm = item as? Map<*, *> ?: continue
+            val name = pm["name"] as? String
             val type = (pm["type"] as? String ?: "").trim().lowercase()
             val server = pm["server"] as? String ?: ""
             val port = (pm["port"] as? Number)?.toInt() ?: 0
-            if (name.isBlank() || type !in SUPPORTED_TYPES || server.isBlank() || port !in 1..65535) {
+            if (name.isNullOrBlank() || type !in SUPPORTED_TYPES || server.isBlank() || port !in 1..65535) {
                 skipped++
                 continue
             }
@@ -70,7 +70,8 @@ object ConfigBuilder {
                 skipped++
                 continue
             }
-            val clean = LinkedHashMap<String, Any?>(pm)
+            @Suppress("UNCHECKED_CAST")
+            val clean = LinkedHashMap<String, Any?>(pm as Map<String, Any?>)
             // hysteria2 的 ports 端口跳跃在真机上会随机试端口导致全超时，只用单端口 port
             clean.remove("ports")
             nodes.add(clean)
