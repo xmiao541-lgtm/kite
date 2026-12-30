@@ -288,7 +288,7 @@ private fun ProbeScreen() {
                             val savedPath = if (ext != null) {
                                 val out = File(ext, "kite-log-full.txt")
                                 out.parentFile?.mkdirs()
-                                out.writeText(full)
+                                out.writeText(full.toString())
                                 out.absolutePath
                             } else "（无外部目录）"
 
