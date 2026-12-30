@@ -45,7 +45,7 @@ class KiteVpnService : VpnService() {
 
         private const val CHANNEL_ID = "kite_vpn"
         private const val NOTIF_ID = 1001
-        private const val TUN_MTU = 1500
+        private const val TUN_MTU = 9000
         private const val TUN_ADDR = "172.19.0.1"
         // 参照 FlClash：TUN 网段内取 +1 地址作为系统 DNS，并单独加 /32 路由
         private const val TUN_DNS = "172.19.0.2"

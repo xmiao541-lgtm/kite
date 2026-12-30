@@ -93,6 +93,17 @@ private fun KiteTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = colors, content = content)
 }
 
+private fun fmtBytes(n: Int): String {
+    if (n <= 0) return "0 B"
+    val v = n.toDouble()
+    return when {
+        v >= 1024 * 1024 * 1024 -> "%.2f GB".format(v / (1024 * 1024 * 1024))
+        v >= 1024 * 1024 -> "%.1f MB".format(v / (1024 * 1024))
+        v >= 1024 -> "%.1f KB".format(v / 1024)
+        else -> "$n B"
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProbeScreen() {
@@ -101,12 +112,17 @@ private fun ProbeScreen() {
     val state by VpnController.state.collectAsStateWithLifecycle()
     val logs by FileLogger.lines.collectAsStateWithLifecycle()
 
-    var input by remember { mutableStateOf("") }
+    val prefs = remember {
+        context.getSharedPreferences("kite", android.content.Context.MODE_PRIVATE)
+    }
+    var input by remember { mutableStateOf(prefs.getString("source", "").orEmpty()) }
     var message by remember { mutableStateOf<String?>(null) }
     var coreLogs by remember { mutableStateOf<List<String>>(emptyList()) }
     var nodeNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var nodeDelays by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var selectedNode by remember { mutableStateOf("AUTO") }
     var nodeMenuOpen by remember { mutableStateOf(false) }
+    var trafficText by remember { mutableStateOf("↑ 0 B / ↓ 0 B") }
 
     fun apiClient(): ClashApiClient? {
         val f = File(context.filesDir, "mihomo/api.json")
@@ -119,12 +135,21 @@ private fun ProbeScreen() {
         scope.launch(Dispatchers.IO) {
             try {
                 val api = apiClient() ?: return@launch
-                val group = api.proxies()?.optJSONObject("PROXY")
-                val arr = group?.optJSONArray("all")
+                val px = api.proxies() ?: return@launch
+                val group = px.optJSONObject("PROXY") ?: return@launch
+                val arr = group.optJSONArray("all")
                 val names = (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optString(it) }
-                val now = group?.optString("now").orEmpty()
+                val now = group.optString("now").orEmpty()
+                val delays = HashMap<String, Int>()
+                for (name in names) {
+                    val hist = px.optJSONObject(name)?.optJSONArray("history") ?: continue
+                    if (hist.length() == 0) continue
+                    val d = hist.optJSONObject(hist.length() - 1)?.optInt("delay", -1) ?: -1
+                    if (d > 0) delays[name] = d
+                }
                 withContext(Dispatchers.Main) {
                     nodeNames = names
+                    nodeDelays = delays
                     if (now.isNotEmpty()) selectedNode = now
                 }
             } catch (t: Throwable) {
@@ -149,13 +174,29 @@ private fun ProbeScreen() {
         }
     }
 
-    // 连接成功后加载节点列表；断开时清空
+    // 连接成功后加载节点列表（等首轮健康检查完成，能带出延迟）；断开时清空
     LaunchedEffect(state) {
         if (state is VpnState.Connected) {
-            delay(3000)
+            delay(6000)
             loadNodes()
         } else {
             nodeNames = emptyList()
+            nodeDelays = emptyMap()
+        }
+    }
+
+    // 每 2 秒刷新累计流量
+    LaunchedEffect(state) {
+        if (state is VpnState.Connected) {
+            while (true) {
+                val conns = withContext(Dispatchers.IO) { apiClient()?.connections() }
+                val up = conns?.optInt("uploadTotal", 0) ?: 0
+                val down = conns?.optInt("downloadTotal", 0) ?: 0
+                trafficText = "↑ ${fmtBytes(up)}  ↓ ${fmtBytes(down)}"
+                delay(2000)
+            }
+        } else {
+            trafficText = "↑ 0 B  ↓ 0 B"
         }
     }
 
@@ -229,10 +270,17 @@ private fun ProbeScreen() {
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "链路：TUN → mihomo → 国外流量走代理",
+                        text = "链路：TUN(gVisor) → mihomo → 国外流量走代理",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (state is VpnState.Connected) {
+                        Text(
+                            text = "流量 $trafficText  ·  出口 $selectedNode",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
 
@@ -250,18 +298,22 @@ private fun ProbeScreen() {
                             maxLines = 1,
                         )
                     }
+                    OutlinedButton(onClick = { loadNodes() }) {
+                        Text("刷新")
+                    }
                     DropdownMenu(
                         expanded = nodeMenuOpen,
                         onDismissRequest = { nodeMenuOpen = false },
                     ) {
                         nodeNames.forEach { name ->
+                            val delay = nodeDelays[name]?.let { "${it}ms" } ?: "—"
                             DropdownMenuItem(
                                 text = {
                                     Text(
                                         when {
                                             name == "AUTO" -> "AUTO · 自动选最快节点"
-                                            name == selectedNode -> "$name  ✓"
-                                            else -> name
+                                            name == selectedNode -> "$name  ✓  $delay"
+                                            else -> "$name  $delay"
                                         }
                                     )
                                 },
@@ -312,6 +364,7 @@ private fun ProbeScreen() {
                                     return@launch
                                 }
                                 File(context.filesDir, "probe-source.yaml").writeText(yaml)
+                                prefs.edit().putString("source", raw).apply()
                                 FileLogger.i("ui", "配置已保存（${yaml.length} 字符），准备连接")
                                 connectWithPermission()
                             } catch (t: Throwable) {
@@ -339,6 +392,7 @@ private fun ProbeScreen() {
                                 val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA)
                                 val kiteAll = runCatching { File(context.filesDir, "logs/kite.log").readText() }.getOrDefault("（无）")
                                 val coreAll = runCatching { File(context.filesDir, "mihomo/logs/core.log").readText() }.getOrDefault("（无）")
+                                val coreHead = coreAll.lines().take(40).joinToString("\n")
                                 val cfgAll = runCatching { File(context.filesDir, "mihomo/config.yaml").readText() }.getOrDefault("（无）")
 
                                 // 省略 proxies 顶层列表：- name / 缩进字段全部跳过，直到下一个顶层 key
@@ -389,7 +443,8 @@ private fun ProbeScreen() {
                                     .appendLine("===== Kite 诊断导出（完整）=====")
                                     .appendLine("时间: ${fmt.format(java.util.Date())}  状态: $state")
                                     .appendLine("===== 运行日志 =====").appendLine(kiteAll)
-                                    .appendLine("===== 内核日志 =====").appendLine(coreAll)
+                                    .appendLine("===== 内核日志（启动阶段）=====").appendLine(coreHead)
+                                    .appendLine("===== 内核日志（全量）=====").appendLine(coreAll)
                                     .appendLine("===== 导出瞬间连接表 =====").appendLine(live.toString())
                                     .appendLine("===== 配置（省略节点明细）=====").appendLine(cfgBrief)
                                     .toString()
@@ -407,6 +462,8 @@ private fun ProbeScreen() {
                                     .appendLine("时间: ${fmt.format(java.util.Date())}  状态: $state")
                                     .appendLine("===== 运行日志（最后 50 行）=====")
                                     .appendLine(kiteAll.lines().takeLast(50).joinToString("\n"))
+                                    .appendLine("===== 内核日志（启动阶段前 40 行）=====")
+                                    .appendLine(coreHead)
                                     .appendLine("===== 内核日志（最后 30 行）=====")
                                     .appendLine(coreAll.lines().takeLast(30).joinToString("\n"))
                                     .appendLine("===== 导出瞬间连接表 =====")

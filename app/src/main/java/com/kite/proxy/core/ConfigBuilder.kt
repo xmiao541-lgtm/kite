@@ -137,14 +137,18 @@ object ConfigBuilder {
             "fake-ip-filter" to listOf("*.lan", "*.local", "localhost"),
         )
 
+        // TUN 对齐 mihomo v1.19.32 官方默认与 ClashMetaForAndroid TunService：
+        //   - constant/tun.go: TunGvisor = 0（默认栈），gVisor 用户态 netstack 最适合 Android fd 注入
+        //   - CFA TunService: TUN_MTU = 9000
+        //   - auto-route / auto-detect-interface 关闭，路由由 Android VpnService 管理
         val tun = linkedMapOf<String, Any?>(
             "enable" to true,
-            "stack" to "system",
-            "auto-route" to false,           // 路由由 Android VpnService 管理
+            "stack" to "gvisor",
+            "auto-route" to false,
             "auto-detect-interface" to false,
             "dns-hijack" to listOf("any:53"),
             "file-descriptor" to fd,
-            "mtu" to 1500,
+            "mtu" to 9000,
             "inet4-address" to listOf("172.19.0.1/30"),
         )
         if (ipv6) tun["inet6-address"] = listOf("fdfe:dcba:9876::1/126")
