@@ -28,4 +28,10 @@ object VpnController {
         val intent = Intent(context, KiteVpnService::class.java).setAction(KiteVpnService.ACTION_STOP)
         context.startService(intent)
     }
+
+    /** 订阅更新后重载配置（服务内部停内核 → 重新生成配置 → 重启，保持 TUN 授权） */
+    fun reload(context: Context) {
+        val intent = Intent(context, KiteVpnService::class.java).setAction(KiteVpnService.ACTION_RELOAD)
+        ContextCompat.startForegroundService(context, intent)
+    }
 }

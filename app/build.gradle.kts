@@ -12,8 +12,8 @@ android {
         applicationId = "com.kite.proxy"
         minSdk = 29
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.3.0-official"
+        versionCode = 19
+        versionName = "1.0.0"
         // 优先 arm64（华为 P70 Pro 等现代设备）；需要模拟器时再加 x86_64
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -61,6 +61,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources {
@@ -79,6 +80,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
     implementation(libs.snakeyaml)
+    implementation(libs.androidx.work.runtime.ktx)
     // 内核：由 native/core 经 gomobile bind 生成（CI 或本地脚本产出，不入库）
     implementation(files("libs/libclash.aar"))
     implementation(libs.androidx.compose.ui.tooling.preview)

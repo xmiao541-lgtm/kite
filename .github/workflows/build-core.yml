@@ -36,8 +36,8 @@ jobs:
           # 新版 gomobile 要求 x/mobile 出现在当前模块依赖图里，用 tool 指令固定下来
           go get -tool golang.org/x/mobile/cmd/gobind@latest
           go mod tidy
-          gomobile bind -v -target=android/arm64 -androidapi 29 -tags with_gvisor \
-            -ldflags="-s -w -X github.com/metacubex/mihomo/constant.Version=v1.19.32 -extldflags=-Wl,-z,max-page-size=16384" \
+          gomobile bind -v -target=android/arm64 -androidapi 29 \
+            -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" \
             -o ../../app/libs/libclash.aar .
           ls -lh ../../app/libs/libclash.aar
 

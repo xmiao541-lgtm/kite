@@ -61,10 +61,19 @@ object ConfigBuilder {
 
     private const val GROUP_AUTO = "AUTO"
     private const val GROUP_MAIN = "PROXY"
-    private const val HEALTH_CHECK_URL = "http://www.gstatic.com/generate_204"
+    private const val HEALTH_CHECK_URL = "https://www.gstatic.com/generate_204"
+    private val STACKS = setOf("mixed", "gvisor", "system")
 
     @Suppress("UNCHECKED_CAST")
-    fun build(sourceYaml: String, fd: Int, homeDir: String, ipv6: Boolean = false): RuntimeConfig {
+    fun build(
+        sourceYaml: String,
+        fd: Int,
+        homeDir: String,
+        ipv6: Boolean = false,
+        stack: String = "mixed",
+        testUrl: String = HEALTH_CHECK_URL,
+        mode: String = "rule",
+    ): RuntimeConfig {
         val loader = Yaml(SafeConstructor(LoaderOptions()))
         val root = loader.load<Any?>(sourceYaml) as? MutableMap<String, Any?>
             ?: throw IllegalArgumentException("订阅不是有效的 YAML 映射")
@@ -118,9 +127,9 @@ object ConfigBuilder {
         val hasGeoIp = File(dir, "geoip.metadb").length() > 100_000
         FileLogger.i("cfg", "Geo 数据：GeoSite=$hasGeoSite, GeoIP=$hasGeoIp")
 
-        // ---------- 3. 生成完全自控的配置 ----------
+        // ---------- 3. 生成配置（参数严格对齐 docs/ARCHITECTURE.md §5.2 / §5.3） ----------
         val port = (20000..29999).random()
-        val secret = randomHex(16)
+        val secret = randomHex(32)
 
         val dns = linkedMapOf<String, Any?>(
             "enable" to true,
@@ -128,39 +137,36 @@ object ConfigBuilder {
             "ipv6" to ipv6,
             "enhanced-mode" to "fake-ip",
             "fake-ip-range" to "198.18.0.1/16",
-            // 只解析 DoH 服务器/节点域名，用国内 UDP 即可
+            "fake-ip-filter" to listOf(
+                "*.lan", "*.local", "localhost.ptlogin2.qq.com",
+                "+.msftconnecttest.com", "+.msftncsi.com", "+.ntp.org",
+                "time.*.com", "ntp.*.com",
+            ),
             "default-nameserver" to listOf("223.5.5.5", "119.29.29.29"),
-            // 国内加密 DNS：始终直连可达，不依赖代理节点；
-            // 配合 fake-ip，国外域名不需要在本地解析出真实 IP，直接交给代理节点远端解析，杜绝 DNS 污染。
-            "nameserver" to listOf("https://223.5.5.5/dns-query", "https://doh.pub/dns-query"),
-            "proxy-server-nameserver" to listOf("https://223.5.5.5/dns-query", "https://doh.pub/dns-query"),
-            "fake-ip-filter" to listOf("*.lan", "*.local", "localhost"),
+            "nameserver" to listOf("https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"),
+            "proxy-server-nameserver" to listOf("https://doh.pub/dns-query"),
         )
 
-        // TUN 对齐 mihomo v1.19.32 官方默认与 ClashMetaForAndroid TunService：
-        //   - constant/tun.go: TunGvisor = 0（默认栈），gVisor 用户态 netstack 最适合 Android fd 注入
-        //   - CFA TunService: TUN_MTU = 9000
-        //   - auto-route / auto-detect-interface 关闭，路由由 Android VpnService 管理
+        val selectedStack = stack.lowercase().takeIf { it in STACKS } ?: "mixed"
         val tun = linkedMapOf<String, Any?>(
             "enable" to true,
-            "stack" to "gvisor",
-            "auto-route" to false,
+            "stack" to selectedStack,
+            "auto-route" to false,            // 路由由 Android VpnService 管理
             "auto-detect-interface" to false,
-            "dns-hijack" to listOf("any:53"),
+            "dns-hijack" to listOf("any:53", "tcp://any:53"),
             "file-descriptor" to fd,
             "mtu" to 9000,
             "inet4-address" to listOf("172.19.0.1/30"),
         )
         if (ipv6) tun["inet6-address"] = listOf("fdfe:dcba:9876::1/126")
 
-        // 规则：国内直连，其余一律走 PROXY
-        val rules = mutableListOf<String>(
-            "DOMAIN-SUFFIX,local,DIRECT",
-            "DOMAIN-SUFFIX,localhost,DIRECT",
-        )
+        // 默认规则（国内直连）；Geo 数据缺失时降级为全局代理，保证国外站点可用
+        val rules = mutableListOf<String>()
+        if (hasGeoIp) rules.add("GEOIP,private,DIRECT,no-resolve")
+        if (hasGeoSite) rules.add("GEOSITE,private,DIRECT")
         if (hasGeoSite) rules.add("GEOSITE,cn,DIRECT")
-        if (hasGeoIp) rules.add("GEOIP,CN,DIRECT")
-        rules.add("MATCH,PROXY")
+        if (hasGeoIp) rules.add("GEOIP,cn,DIRECT")
+        rules.add("MATCH,$GROUP_MAIN")
 
         val config = linkedMapOf<String, Any?>(
             "mixed-port" to 0,
@@ -168,10 +174,16 @@ object ConfigBuilder {
             "bind-address" to "127.0.0.1",
             "external-controller" to "127.0.0.1:$port",
             "secret" to secret,
-            "mode" to "rule",
+            "mode" to mode,
             "log-level" to "info",
             "ipv6" to ipv6,
+            "unified-delay" to true,
+            "tcp-concurrent" to true,
             "find-process-mode" to "off",
+            "profile" to linkedMapOf(
+                "store-selected" to true,
+                "store-fake-ip" to true,
+            ),
             "geox-url" to AssetPrefetcher.GEOX_URL,
             "tun" to tun,
             "dns" to dns,
@@ -180,8 +192,8 @@ object ConfigBuilder {
                 linkedMapOf<String, Any?>(
                     "name" to GROUP_AUTO,
                     "type" to "url-test",
-                    "url" to HEALTH_CHECK_URL,
-                    "interval" to 120,
+                    "url" to testUrl.ifBlank { HEALTH_CHECK_URL },
+                    "interval" to 300,
                     "tolerance" to 50,
                     "proxies" to nodeNames,
                 ),
@@ -194,16 +206,11 @@ object ConfigBuilder {
             "rules" to rules,
         )
 
-        // 删掉旧版残留的选择缓存，避免内核恢复上次选中的 GROUP_AUTO / 旧节点
-        for (name in listOf("cache.db", "cache.db-shm", "cache.db-wal")) {
-            runCatching { File(dir, name).delete() }
-        }
-
         val out = File(dir, "config.yaml")
         out.writeText(dump(config))
         // 仅本地文件：供「导出日志」时读取实时连接表（不含在导出内容里）
         File(dir, "api.json").writeText("""{"port":$port,"secret":"$secret"}""")
-        FileLogger.i("cfg", "配置已生成：规则 ${rules.size} 条，出口组 $GROUP_MAIN → $GROUP_AUTO")
+        FileLogger.i("cfg", "配置已生成：规则 ${rules.size} 条，TUN stack=$selectedStack，出口组 $GROUP_MAIN → $GROUP_AUTO")
 
         return RuntimeConfig(
             configPath = out.absolutePath,

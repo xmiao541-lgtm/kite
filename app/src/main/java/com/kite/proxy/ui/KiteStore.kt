@@ -1,0 +1,392 @@
+package com.kite.proxy.ui
+
+import android.content.Context
+import com.kite.proxy.core.ClashApiClient
+import com.kite.proxy.data.prefs.ProfileMeta
+import com.kite.proxy.data.prefs.SettingsStore
+import com.kite.proxy.parser.SubscriptionParser
+import com.kite.proxy.service.VpnController
+import com.kite.proxy.service.VpnState
+import com.kite.proxy.util.FileLogger
+import com.kite.proxy.util.Redactor
+import com.kite.proxy.util.SourceLoader
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class NodeItem(
+    val name: String,
+    val type: String,
+    val delay: Int?,
+    val selected: Boolean,
+)
+
+data class KiteUiState(
+    val vpnState: VpnState = VpnState.Disconnected,
+    val mode: String = "rule",
+    val theme: String = "system",
+    val currentNode: String = "",
+    val autoNode: String = "",
+    val nodes: List<NodeItem> = emptyList(),
+    val upRate: Long = 0,
+    val downRate: Long = 0,
+    val upTotal: Long = 0,
+    val downTotal: Long = 0,
+    val connections: Int = 0,
+    val speedHistory: List<Int> = emptyList(),
+    val connectedAt: Long = 0,
+    val profiles: List<ProfileMeta> = emptyList(),
+    val coreVersion: String = "",
+    val coreLog: List<String> = emptyList(),
+)
+
+/**
+ * UI 状态中心：所有页面只读 ui StateFlow、只调这里的方法。
+ * 不依赖 ViewModel 库，避免额外依赖；生命周期由 KiteApp 单例持有。
+ */
+object KiteStore {
+    private val _ui = MutableStateFlow(KiteUiState())
+    val ui: StateFlow<KiteUiState> = _ui.asStateFlow()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pollJob: Job? = null
+    private var appCtx: Context? = null
+    private val delayMap = HashMap<String, Int>()
+    private val delayLock = Any()
+
+    fun start(context: Context) {
+        appCtx = context.applicationContext
+        _ui.update { it.copy(profiles = SettingsStore.list(), mode = SettingsStore.mode, theme = SettingsStore.theme) }
+        if (pollJob?.isActive == true) return
+        pollJob = scope.launch {
+            while (true) {
+                try {
+                    poll()
+                } catch (t: Throwable) {
+                    FileLogger.w("ui", "状态轮询异常：${t.message}")
+                }
+                delay(1500)
+            }
+        }
+    }
+
+    fun apiClient(): ClashApiClient? {
+        val ctx = appCtx ?: return null
+        val f = File(ctx.filesDir, "mihomo/api.json")
+        if (!f.exists()) return null
+        return runCatching {
+            val jo = JSONObject(f.readText())
+            ClashApiClient(jo.getInt("port"), jo.getString("secret"))
+        }.getOrNull()
+    }
+
+    private suspend fun poll() {
+        val ctx = appCtx ?: return
+        val state = VpnController.state.value
+
+        // 内核日志每轮都读（连接失败时也能看到原因）
+        val coreFile = File(ctx.filesDir, "mihomo/logs/core.log")
+        val coreLog = if (coreFile.exists()) {
+            runCatching { coreFile.readLines().takeLast(60) }.getOrDefault(emptyList())
+        } else emptyList()
+
+        if (state !is VpnState.Connected) {
+            delayMap.clear()
+            _ui.update {
+                it.copy(
+                    vpnState = state,
+                    mode = SettingsStore.mode,
+                    theme = SettingsStore.theme,
+                    currentNode = "",
+                    autoNode = "",
+                    nodes = emptyList(),
+                    upRate = 0,
+                    downRate = 0,
+                    upTotal = 0,
+                    downTotal = 0,
+                    connections = 0,
+                    speedHistory = emptyList(),
+                    connectedAt = 0,
+                    coreVersion = "",
+                    coreLog = coreLog,
+                    profiles = SettingsStore.list(),
+                )
+            }
+            return
+        }
+
+        val api = apiClient()
+        if (api == null) {
+            _ui.update { it.copy(vpnState = state, coreLog = coreLog) }
+            return
+        }
+        val px = api.proxies()
+        val traffic = api.traffic()
+        val conns = api.connections()
+        val configs = api.configs()
+        val mode = configs?.optString("mode")?.takeIf { it.isNotBlank() } ?: SettingsStore.mode
+        val now = synchronized(delayLock) { delayMap.toMap() }
+
+        _ui.update { prev ->
+            var nodes = emptyList<NodeItem>()
+            var current = ""
+            var auto = ""
+            if (px != null) {
+                val group = px.optJSONObject("PROXY")
+                val arr = group?.optJSONArray("all")
+                val names = (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optString(it) }
+                current = group?.optString("now").orEmpty()
+                auto = px.optJSONObject("AUTO")?.optString("now").orEmpty()
+                nodes = names.map { name ->
+                    val hist = px.optJSONObject(name)?.optJSONArray("history")
+                    val d = now[name] ?: (
+                        if (hist != null && hist.length() > 0)
+                            hist.optJSONObject(hist.length() - 1)?.optInt("delay", -1)?.takeIf { it > 0 }
+                        else null
+                        )
+                    NodeItem(
+                        name = name,
+                        type = px.optJSONObject(name)?.optString("type").orEmpty(),
+                        delay = d,
+                        selected = name == current,
+                    )
+                }
+            }
+            val up = traffic?.optLong("up", 0) ?: 0
+            val down = traffic?.optLong("down", 0) ?: 0
+            val history = (prev.speedHistory + (up + down).toInt()).takeLast(60)
+            val connectedAt = if (prev.connectedAt > 0) prev.connectedAt else System.currentTimeMillis()
+            prev.copy(
+                vpnState = state,
+                mode = mode,
+                theme = SettingsStore.theme,
+                currentNode = current,
+                autoNode = auto,
+                nodes = nodes,
+                upRate = up,
+                downRate = down,
+                upTotal = conns?.optLong("uploadTotal", 0) ?: prev.upTotal,
+                downTotal = conns?.optLong("downloadTotal", 0) ?: prev.downTotal,
+                connections = conns?.optJSONArray("connections")?.length() ?: 0,
+                speedHistory = history,
+                connectedAt = connectedAt,
+                coreVersion = state.version,
+                coreLog = coreLog,
+                profiles = SettingsStore.list(),
+            )
+        }
+    }
+
+    fun selectNode(name: String) = scope.launch {
+        val api = apiClient() ?: return@launch
+        if (api.select("PROXY", name)) {
+            FileLogger.i("ui", "已切换出口 → $name")
+            poll()
+        } else {
+            FileLogger.w("ui", "切换出口失败：$name")
+        }
+    }
+
+    fun testNode(name: String) = scope.launch {
+        val api = apiClient() ?: return@launch
+        val (d, err) = api.delay(name, SettingsStore.testUrl, 5000)
+        synchronized(delayLock) {
+            if (d != null) delayMap[name] = d else delayMap.remove(name)
+        }
+        if (d == null) FileLogger.w("ui", "测速失败 $name：$err")
+        poll()
+    }
+
+    fun testAll() = scope.launch {
+        val api = apiClient() ?: return@launch
+        val names = _ui.value.nodes.map { it.name }
+        val sem = Semaphore(8)
+        for (name in names) {
+            scope.launch {
+                sem.withPermit {
+                    val (d, _) = api.delay(name, SettingsStore.testUrl, 5000)
+                    synchronized(delayLock) {
+                        if (d != null) delayMap[name] = d else delayMap.remove(name)
+                    }
+                    poll()
+                }
+            }
+        }
+    }
+
+    fun setMode(mode: String) = scope.launch {
+        SettingsStore.mode = mode
+        apiClient()?.patchMode(mode)
+        poll()
+    }
+
+    fun closeConnections() = scope.launch {
+        if (apiClient()?.closeAllConnections() == true) {
+            FileLogger.i("ui", "已断开全部活动连接")
+            poll()
+        }
+    }
+
+    /** 导入订阅链接 / 粘贴 YAML / 粘贴节点 URI；返回错误文本或 null */
+    suspend fun importSource(input: String): String? = withContext(Dispatchers.IO) {
+        val raw = input.trim()
+        if (raw.isEmpty()) return@withContext "请输入订阅链接或配置内容"
+        try {
+            val fetched = SourceLoader.load(raw)
+            val yaml = SubscriptionParser.toYaml(fetched)
+            val count = SubscriptionParser.nodeCount(yaml)
+            if (count == 0) return@withContext "订阅里没有解析到代理节点"
+            val name = if (raw.startsWith("http", ignoreCase = true)) {
+                raw.substringAfter("://").substringBefore('/').take(40)
+            } else "手动导入"
+            val sourceUrl = if (raw.startsWith("http", ignoreCase = true)) raw else ""
+            val meta = SettingsStore.save(name, sourceUrl, yaml, count)
+            // 兼容旧版服务的兜底文件
+            appCtx?.let { File(it.filesDir, "probe-source.yaml").writeText(yaml) }
+            FileLogger.i("ui", "已导入订阅「${meta.name}」，${meta.nodeCount} 个节点")
+            _ui.update { it.copy(profiles = SettingsStore.list()) }
+            null
+        } catch (t: Throwable) {
+            FileLogger.e("ui", "导入订阅失败", t)
+            t.message ?: "导入失败"
+        }
+    }
+
+    suspend fun updateProfile(id: String): String? = withContext(Dispatchers.IO) {
+        val profile = SettingsStore.load(id) ?: return@withContext "订阅不存在"
+        val url = profile.sourceUrl
+        if (url.isBlank()) return@withContext "手动导入的配置无法在线更新"
+        try {
+            val yaml = SubscriptionParser.toYaml(SourceLoader.load(url))
+            val count = SubscriptionParser.nodeCount(yaml)
+            if (count == 0) return@withContext "远端订阅没有可用节点"
+            SettingsStore.updateContent(id, yaml, count)
+            if (SettingsStore.activeId() == id) {
+                appCtx?.let { File(it.filesDir, "probe-source.yaml").writeText(yaml) }
+            }
+            FileLogger.i("ui", "订阅「${profile.meta.name}」已更新：$count 个节点")
+            _ui.update { it.copy(profiles = SettingsStore.list()) }
+            null
+        } catch (t: Throwable) {
+            FileLogger.w("ui", "更新订阅失败：${t.message}")
+            t.message ?: "更新失败"
+        }
+    }
+
+    fun setActiveProfile(id: String) = scope.launch {
+        SettingsStore.setActiveId(id)
+        val profile = SettingsStore.load(id)
+        if (profile != null) {
+            appCtx?.let { File(it.filesDir, "probe-source.yaml").writeText(profile.content) }
+        }
+        _ui.update { it.copy(profiles = SettingsStore.list()) }
+    }
+
+    fun deleteProfile(id: String) = scope.launch {
+        SettingsStore.delete(id)
+        _ui.update { it.copy(profiles = SettingsStore.list()) }
+    }
+
+    /** 生成脱敏诊断：返回 (精简剪贴板文本, 完整文件路径) */
+    fun exportDiagnostics(context: Context): Pair<String, String> {
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
+        val kiteAll = runCatching { File(context.filesDir, "logs/kite.log").readText() }.getOrDefault("（无）")
+        val coreAll = runCatching { File(context.filesDir, "mihomo/logs/core.log").readText() }.getOrDefault("（无）")
+        val coreHead = coreAll.lines().take(40).joinToString("\n")
+        val cfgAll = runCatching { File(context.filesDir, "mihomo/config.yaml").readText() }.getOrDefault("（无）")
+
+        var inProxies = false
+        val topKey = Regex("^[A-Za-z0-9_.-]+:(\\s|$)")
+        val cfgBrief = cfgAll.lines().filter { line ->
+            when {
+                line == "proxies:" -> { inProxies = true; false }
+                inProxies && topKey.matches(line) -> { inProxies = false; true }
+                inProxies -> false
+                else -> true
+            }
+        }.joinToString("\n")
+
+        val api = apiClient()
+        val live = StringBuilder()
+        if (api == null) {
+            live.appendLine("控制面未就绪（无 api.json）")
+        } else {
+            val px = api.proxies()
+            if (px == null) {
+                live.appendLine("GET /proxies 失败（控制面不可达）")
+            } else {
+                live.appendLine("PROXY 当前选择: ${px.optJSONObject("PROXY")?.optString("now").orEmpty()}")
+                live.appendLine("AUTO 当前出口: ${px.optJSONObject("AUTO")?.optString("now").orEmpty()}")
+            }
+            val conns = api.connections()
+            if (conns == null) {
+                live.appendLine("GET /connections 失败（控制面不可达）")
+            } else {
+                val arr = conns.optJSONArray("connections")
+                live.appendLine("实时连接: ${arr?.length() ?: 0} 条")
+                if (arr != null) {
+                    for (i in 0 until minOf(10, arr.length())) {
+                        val c = arr.optJSONObject(i) ?: continue
+                        val host = c.optJSONObject("metadata")?.optString("host").orEmpty()
+                        val chain = c.optJSONArray("chains")?.let { a ->
+                            (0 until a.length()).joinToString("→") { a.optString(it) }
+                        }.orEmpty()
+                        live.appendLine("  [$i] $host 规则=${c.optString("rule")} 链路=$chain")
+                    }
+                }
+            }
+        }
+
+        val full = buildString {
+            appendLine("===== Kite 诊断导出（完整）=====")
+            appendLine("时间: ${fmt.format(Date())}  状态: ${VpnController.state.value}")
+            appendLine("模式: ${_ui.value.mode}  当前节点: ${_ui.value.currentNode}")
+            appendLine("===== 运行日志 =====").appendLine(kiteAll)
+            appendLine("===== 内核日志（启动阶段）=====").appendLine(coreHead)
+            appendLine("===== 内核日志（全量）=====").appendLine(coreAll)
+            appendLine("===== 导出瞬间连接表 =====").appendLine(live.toString())
+            appendLine("===== 配置（省略节点明细）=====").appendLine(cfgBrief)
+        }
+        val ext = context.getExternalFilesDir(null)
+        val savedPath = if (ext != null) {
+            val out = File(ext, "kite-log-full.txt")
+            out.parentFile?.mkdirs()
+            out.writeText(Redactor.sanitize(full))
+            out.absolutePath
+        } else "（无外部目录）"
+
+        val brief = buildString {
+            appendLine("===== Kite 诊断（精简，完整版见 $savedPath）=====")
+            appendLine("时间: ${fmt.format(Date())}  状态: ${VpnController.state.value}")
+            appendLine("模式: ${_ui.value.mode}  当前节点: ${_ui.value.currentNode}")
+            appendLine("===== 运行日志（最后 50 行）=====")
+            appendLine(kiteAll.lines().takeLast(50).joinToString("\n"))
+            appendLine("===== 内核日志（启动阶段前 40 行）=====")
+            appendLine(coreHead)
+            appendLine("===== 内核日志（最后 30 行）=====")
+            appendLine(coreAll.lines().takeLast(30).joinToString("\n"))
+            appendLine("===== 导出瞬间连接表 =====")
+            appendLine(live.toString())
+            appendLine("===== 配置（省略节点明细）=====")
+            appendLine(cfgBrief)
+        }
+        val safeBrief = Redactor.sanitize(brief)
+        FileLogger.i("ui", "诊断已复制（精简 ${safeBrief.length / 1024} KB），完整版：$savedPath")
+        return safeBrief to savedPath
+    }
+}

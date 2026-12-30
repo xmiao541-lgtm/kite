@@ -138,31 +138,6 @@ class ClashApiClient(private val port: Int, private val secret: String) {
         }
     }
 
-    /** GET /group/{name}/delay 一次测组内全部成员，返回 节点名→延迟（0=不通） */
-    fun groupDelay(name: String, timeoutMs: Int = 6000): Map<String, Int>? {
-        return try {
-            val url = "http://127.0.0.1:$port/group/".toHttpUrl().newBuilder()
-                .addPathSegment(name)
-                .addPathSegment("delay")
-                .addQueryParameter("url", "http://www.gstatic.com/generate_204")
-                .addQueryParameter("timeout", timeoutMs.toString())
-                .build()
-            val request = Request.Builder().url(url)
-                .header("Authorization", "Bearer $secret").build()
-            val slowClient = client.newBuilder()
-                .readTimeout(timeoutMs + 5000L, TimeUnit.MILLISECONDS).build()
-            slowClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) return null
-                val obj = JSONObject(body)
-                obj.keys().asSequence().associateWith { obj.optInt(it, 0) }
-            }
-        } catch (t: Throwable) {
-            FileLogger.w("api", "GET /group/$name/delay 异常：${t.javaClass.simpleName}: ${t.message}")
-            null
-        }
-    }
-
     /**
      * PUT /proxies/{name} 切换某个 select 组当前选中的节点/子组。
      *
@@ -228,5 +203,66 @@ class ClashApiClient(private val port: Int, private val secret: String) {
         }
     }
 
+    /** GET /configs → 当前模式等运行时配置 */
+    fun configs(): JSONObject? {
+        return try {
+            val req = Request.Builder()
+                .url("http://127.0.0.1:$port/configs")
+                .header("Authorization", "Bearer $secret")
+                .build()
+            client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return null
+                JSONObject(r.body?.string().orEmpty())
+            }
+        } catch (t: Throwable) {
+            null
+        }
+    }
 
+    /** PATCH /configs {"mode":"rule|global|direct"} —— 热切换模式，不重连 */
+    fun patchMode(mode: String): Boolean {
+        return try {
+            val body = JSONObject().put("mode", mode).toString().toByteArray()
+            val req = Request.Builder()
+                .url("http://127.0.0.1:$port/configs")
+                .header("Authorization", "Bearer $secret")
+                .header("Content-Type", "application/json")
+                .patch(okhttp3.RequestBody.create("application/json".toMediaTypeOrNull(), body))
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (t: Throwable) {
+            FileLogger.w("api", "切换模式失败：${t.message}")
+            false
+        }
+    }
+
+    /** GET /traffic → 当前速率 {up, down}（字节/秒） */
+    fun traffic(): JSONObject? {
+        return try {
+            val req = Request.Builder()
+                .url("http://127.0.0.1:$port/traffic")
+                .header("Authorization", "Bearer $secret")
+                .build()
+            client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return null
+                JSONObject(r.body?.string().orEmpty())
+            }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /** DELETE /connections → 断开全部活动连接 */
+    fun closeAllConnections(): Boolean {
+        return try {
+            val req = Request.Builder()
+                .url("http://127.0.0.1:$port/connections")
+                .header("Authorization", "Bearer $secret")
+                .delete()
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Throwable) {
+            false
+        }
+    }
 }

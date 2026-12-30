@@ -17,6 +17,7 @@ import com.kite.proxy.R
 import com.kite.proxy.core.ClashApiClient
 import com.kite.proxy.core.ConfigBuilder
 import com.kite.proxy.core.MihomoEngine
+import com.kite.proxy.data.prefs.SettingsStore
 import com.kite.proxy.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,7 @@ class KiteVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.kite.proxy.action.START"
         const val ACTION_STOP = "com.kite.proxy.action.STOP"
+        const val ACTION_RELOAD = "com.kite.proxy.action.RELOAD"
 
         private const val CHANNEL_ID = "kite_vpn"
         private const val NOTIF_ID = 1001
@@ -75,6 +77,33 @@ class KiteVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_RELOAD -> {
+                FileLogger.i("vpn", "收到重载配置请求")
+                startForegroundCompat("正在重载订阅…")
+                if (!connecting) {
+                    connecting = true
+                    scope.launch {
+                        try {
+                            doStop()
+                            var waited = 0
+                            while (kernelStopping.get() && waited < 8000) {
+                                delay(100)
+                                waited += 100
+                            }
+                            connect()
+                        } catch (t: Throwable) {
+                            FileLogger.e("vpn", "重载失败", t)
+                            VpnController.update(VpnState.Error(t.message ?: "重载失败"))
+                            doStop()
+                            stopSelf()
+                        } finally {
+                            connecting = false
+                        }
+                    }
+                }
+                return START_STICKY
+            }
+
             ACTION_STOP -> {
                 FileLogger.i("vpn", "收到断开请求")
                 // 通知先撤掉：不等内核停止（内核停止可能要几秒），保证点"断开"后图标立刻消失
@@ -129,11 +158,15 @@ class KiteVpnService : VpnService() {
         } catch (_: Throwable) {
         }
 
-        val sourceFile = File(filesDir, "probe-source.yaml")
-        if (!sourceFile.exists()) {
-            error("还没有配置：请先在首页粘贴 Clash YAML 或订阅链接")
+        val source = SettingsStore.activeContent {
+            val f = File(filesDir, "probe-source.yaml")
+            if (f.exists()) f.readText() else ""
         }
-        val source = sourceFile.readText()
+        if (source.isBlank()) {
+            error("还没有订阅：请先在「订阅」页添加订阅链接或粘贴配置")
+        }
+        val ipv6 = SettingsStore.ipv6
+        val stack = SettingsStore.tunStack
 
         // 1. 建立 TUN（授权已在 Activity 里通过 VpnService.prepare() 完成）
         val builder = Builder()
@@ -145,18 +178,46 @@ class KiteVpnService : VpnService() {
             .addDnsServer(TUN_DNS)
             .setBlocking(false)
             .setMetered(false)
-            // 本 App 绕过 VPN：内核连代理服务器的 socket 不回环，省掉 protect 回调
-            .addDisallowedApplication(packageName)
+        if (ipv6) {
+            builder.addAddress("fdfe:dcba:9876::1", 126).addRoute("::", 0)
+        }
+        when (SettingsStore.appProxyMode) {
+            "allow" -> {
+                // 本 App 不在白名单里 = 本 App 的 socket 天然绕过 VPN，内核出站不回环
+                SettingsStore.allowedApps.filter { it != packageName }.forEach {
+                    runCatching { builder.addAllowedApplication(it) }
+                }
+            }
+            "deny" -> {
+                (SettingsStore.deniedApps - packageName).forEach {
+                    runCatching { builder.addDisallowedApplication(it) }
+                }
+                runCatching { builder.addDisallowedApplication(packageName) }
+            }
+            else -> {
+                // 本 App 绕过 VPN：内核连代理服务器的 socket 不回环，省掉 protect 回调
+                builder.addDisallowedApplication(packageName)
+            }
+        }
 
         val newPfd = builder.establish() ?: error("VPN 授权被拒绝，或已有其他 VPN 正在运行")
         val fd = newPfd.detachFd()
         pfd = newPfd
-        FileLogger.i("vpn", "TUN 已建立，fd=$fd")
+        FileLogger.i("vpn", "TUN 已建立，fd=$fd, ipv6=$ipv6, stack=$stack")
 
         // 2. 生成运行时配置（只取订阅里的节点，其余由 Kite 自控生成）
         val home = File(filesDir, "mihomo").apply { mkdirs() }
-        val runtime = ConfigBuilder.build(source, fd, home.absolutePath)
+        val runtime = ConfigBuilder.build(
+            sourceYaml = source,
+            fd = fd,
+            homeDir = home.absolutePath,
+            ipv6 = ipv6,
+            stack = stack,
+            testUrl = SettingsStore.testUrl,
+            mode = SettingsStore.mode,
+        )
         FileLogger.i("vpn", "配置已生成：${runtime.nodeCount} 个节点（控制端口 ${runtime.port}）")
+        SettingsStore.lastConnected = true
 
         // 3. 启动内核（JNI 阻塞调用，直到 ApplyConfig 完成）
         MihomoEngine.start(home.absolutePath, runtime.configPath)
@@ -273,6 +334,7 @@ class KiteVpnService : VpnService() {
         val needKernelStop = kernelStarted || running
         kernelStarted = false
         running = false
+        if (needKernelStop) SettingsStore.lastConnected = false
 
         try {
             pfd?.close()
