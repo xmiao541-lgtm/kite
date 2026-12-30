@@ -47,8 +47,8 @@ class KiteVpnService : VpnService() {
         private const val NOTIF_ID = 1001
         private const val TUN_MTU = 1500
         private const val TUN_ADDR = "172.19.0.1"
-        // DNS 指向 TUN 本机地址（而非 172.19.0.2），确保 DNS 包一定被 gVisor netstack 接收
-        private const val TUN_DNS = "172.19.0.1"
+        // 参照 FlClash：TUN 网段内取 +1 地址作为系统 DNS，并单独加 /32 路由
+        private const val TUN_DNS = "172.19.0.2"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -141,6 +141,7 @@ class KiteVpnService : VpnService() {
             .setMtu(TUN_MTU)
             .addAddress(TUN_ADDR, 30)
             .addRoute("0.0.0.0", 0)
+            .addRoute(TUN_DNS, 32)
             .addDnsServer(TUN_DNS)
             .setBlocking(false)
             .setMetered(false)
