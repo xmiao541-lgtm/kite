@@ -248,7 +248,6 @@ private fun ProbeScreen() {
                                 .appendLine("===== 运行日志 =====").appendLine(kiteAll)
                                 .appendLine("===== 内核日志 =====").appendLine(coreAll)
                                 .appendLine("===== 配置 =====")
-                                .toString()
                             // 省略 proxies 顶层列表：既避免日志过长，也绝不外泄节点密码/UUID
                             var inProxies = false
                             val cfgBrief = cfgAll.lines().filter { line ->
@@ -289,7 +288,7 @@ private fun ProbeScreen() {
                             val savedPath = if (ext != null) {
                                 val out = File(ext, "kite-log-full.txt")
                                 out.parentFile?.mkdirs()
-                                out.writeText(full.toString())
+                                out.writeText(full)
                                 out.absolutePath
                             } else "（无外部目录）"
 
