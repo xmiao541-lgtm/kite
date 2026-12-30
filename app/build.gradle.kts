@@ -12,8 +12,8 @@ android {
         applicationId = "com.kite.proxy"
         minSdk = 29
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.2.0-clean"
+        versionCode = 16
+        versionName = "0.2.1-clean"
         // 优先 arm64（华为 P70 Pro 等现代设备）；需要模拟器时再加 x86_64
         ndk {
             abiFilters += listOf("arm64-v8a")

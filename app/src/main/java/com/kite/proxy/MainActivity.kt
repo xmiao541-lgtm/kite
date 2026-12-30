@@ -247,26 +247,53 @@ private fun ProbeScreen() {
                                 .appendLine("时间: ${fmt.format(java.util.Date())}  状态: $state")
                                 .appendLine("===== 运行日志 =====").appendLine(kiteAll)
                                 .appendLine("===== 内核日志 =====").appendLine(coreAll)
-                                .appendLine("===== 配置 =====").appendLine(cfgAll)
+                                .appendLine("===== 配置 =====")
                                 .toString()
+                            // 省略 proxies 顶层列表：既避免日志过长，也绝不外泄节点密码/UUID
+                            var inProxies = false
+                            val cfgBrief = cfgAll.lines().filter { line ->
+                                val topLevel = line.isNotEmpty() && !line[0].isWhitespace()
+                                when {
+                                    line == "proxies:" -> { inProxies = true; false }
+                                    inProxies && topLevel -> { inProxies = false; true }
+                                    inProxies -> false
+                                    else -> true
+                                }
+                            }.joinToString("\n")
+                            full.appendLine(cfgBrief)
+
+                            // 导出瞬间抓一次实时连接表：用户打开 Chrome 后再导出，能直接看到命中规则与链路
+                            val live = StringBuilder()
+                            val apiFile = File(context.filesDir, "mihomo/api.json")
+                            if (apiFile.exists()) {
+                                val jo = org.json.JSONObject(apiFile.readText())
+                                val api = com.kite.proxy.core.ClashApiClient(jo.getInt("port"), jo.getString("secret"))
+                                val autoNow = api.proxies()?.optJSONObject("AUTO")?.optString("now").orEmpty()
+                                live.appendLine("AUTO 当前出口: $autoNow")
+                                val arr = api.connections()?.optJSONArray("connections")
+                                live.appendLine("实时连接: ${arr?.length() ?: 0} 条")
+                                if (arr != null) {
+                                    for (i in 0 until minOf(10, arr.length())) {
+                                        val c = arr.optJSONObject(i) ?: continue
+                                        val host = c.optJSONObject("metadata")?.optString("host").orEmpty()
+                                        val chain = c.optJSONArray("chains")?.let { a ->
+                                            (0 until a.length()).joinToString("→") { a.optString(it) }
+                                        }.orEmpty()
+                                        live.appendLine("  [$i] $host 规则=${c.optString("rule")} 链路=$chain")
+                                    }
+                                }
+                            }
+                            full.appendLine("===== 导出瞬间连接表 =====").appendLine(live.toString())
+
                             val ext = context.getExternalFilesDir(null)
                             val savedPath = if (ext != null) {
                                 val out = File(ext, "kite-log-full.txt")
                                 out.parentFile?.mkdirs()
-                                out.writeText(full)
+                                out.writeText(full.toString())
                                 out.absolutePath
                             } else "（无外部目录）"
 
-                            // 剪贴板版：只取最近日志 + 省略节点明细的配置，避免粘贴时被截断
-                            var skipProxies = false
-                            val cfgBrief = cfgAll.lines().filter { line ->
-                                when {
-                                    line == "proxies:" -> { skipProxies = true; false }
-                                    skipProxies && (line.startsWith("  - ") || line.startsWith("    ")) -> false
-                                    skipProxies -> { skipProxies = false; true }
-                                    else -> true
-                                }
-                            }.joinToString("\n")
+                            // 剪贴板版：只取最近日志 + 省略节点明细的配置 + 实时连接表
                             val brief = StringBuilder()
                                 .appendLine("===== Kite 诊断（精简，完整版见 $savedPath）=====")
                                 .appendLine("时间: ${fmt.format(java.util.Date())}  状态: $state")
@@ -274,6 +301,8 @@ private fun ProbeScreen() {
                                 .appendLine(kiteAll.lines().takeLast(50).joinToString("\n"))
                                 .appendLine("===== 内核日志（最后 30 行）=====")
                                 .appendLine(coreAll.lines().takeLast(30).joinToString("\n"))
+                                .appendLine("===== 导出瞬间连接表 =====")
+                                .appendLine(live.toString())
                                 .appendLine("===== 配置（省略节点明细）=====")
                                 .appendLine(cfgBrief)
                                 .toString()

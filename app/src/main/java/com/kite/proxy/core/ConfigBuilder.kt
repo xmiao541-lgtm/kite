@@ -38,6 +38,27 @@ object ConfigBuilder {
         "tuic", "wireguard", "ssh", "anytls", "mieru", "juicity", "h3", "http", "socks5",
     )
 
+    /**
+     * 机场在节点列表开头塞的「公告伪节点」关键词。
+     *
+     * 实测订阅（2026-12-30）证明这些不是纯文本，而是**结构完整的 trojan 节点**：
+     *   name: 官网/续费入口：https://203.174.83.109:8447
+     *   type: trojan / server: 123.dnscloudcloud.top / port: 443 / password: ... / sni: 149710.1987611.xyz
+     * 它们排在 proxies[0..3]，连不通且没有真实落地，但 AUTO 组启动时会默认选中第一个，
+     * 直接导致「节点全部 alive、出口自检却失败」。因此必须按名字剔除，不能只看结构。
+     */
+    private val INFO_NODE_KEYWORDS = listOf(
+        "官网", "续费", "官方", "剩余", "流量", "到期", "重置", "套餐", "订阅",
+        "邀请", "客服", "群组", "防失联", "教程", "说明", "网址", "面板", "充值", "过期",
+        "http://", "https://",
+        "expire", "renew", "traffic", "subscribe", "invite",
+    )
+
+    private fun isInfoNode(name: String): Boolean {
+        val low = name.lowercase()
+        return INFO_NODE_KEYWORDS.any { low.contains(it) }
+    }
+
     private const val GROUP_AUTO = "AUTO"
     private const val GROUP_MAIN = "PROXY"
     private const val HEALTH_CHECK_URL = "http://www.gstatic.com/generate_204"
@@ -56,6 +77,7 @@ object ConfigBuilder {
         val nodes = mutableListOf<MutableMap<String, Any?>>()
         val seen = HashSet<String>()
         var skipped = 0
+        val droppedInfo = mutableListOf<String>()
         for (item in rawProxies) {
             val pm = item as? Map<*, *> ?: continue
             val name = pm["name"] as? String
@@ -64,6 +86,10 @@ object ConfigBuilder {
             val port = (pm["port"] as? Number)?.toInt() ?: 0
             if (name.isNullOrBlank() || type !in SUPPORTED_TYPES || server.isBlank() || port !in 1..65535) {
                 skipped++
+                continue
+            }
+            if (isInfoNode(name)) {
+                droppedInfo += name
                 continue
             }
             if (!seen.add(name)) {
@@ -78,6 +104,9 @@ object ConfigBuilder {
         }
         if (nodes.isEmpty()) {
             throw IllegalArgumentException("订阅里没有可用代理节点（共 ${rawProxies.size} 条）")
+        }
+        if (droppedInfo.isNotEmpty()) {
+            FileLogger.w("cfg", "剔除 ${droppedInfo.size} 个公告伪节点：${droppedInfo.joinToString("、")}")
         }
         val nodeNames = nodes.map { it["name"] as String }
         FileLogger.i("cfg", "从订阅提取 ${nodes.size} 个节点（跳过 $skipped 条非代理项）")
@@ -168,6 +197,8 @@ object ConfigBuilder {
 
         val out = File(dir, "config.yaml")
         out.writeText(dump(config))
+        // 仅本地文件：供「导出日志」时读取实时连接表（不含在导出内容里）
+        File(dir, "api.json").writeText("""{"port":$port,"secret":"$secret"}""")
         FileLogger.i("cfg", "配置已生成：规则 ${rules.size} 条，出口组 $GROUP_MAIN → $GROUP_AUTO")
 
         return RuntimeConfig(

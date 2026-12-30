@@ -186,6 +186,9 @@ class KiteVpnService : VpnService() {
     /** 连接后出口自检：确认 AUTO 选中的节点能访问 Google，并输出连接表验证 TUN 分流。 */
     private suspend fun checkEgress(api: ClashApiClient) {
         try {
+            // url-test 首轮健康检查要几秒；启动瞬间 AUTO.now 还是成员列表第一个，
+            // 过早测速会测到尚未被替换的初始节点，产生假失败。
+            delay(5000)
             val proxies = api.proxies()
             val auto = proxies?.optJSONObject("AUTO")
             val main = proxies?.optJSONObject("PROXY")
@@ -194,11 +197,21 @@ class KiteVpnService : VpnService() {
                 "出口组 PROXY → ${main?.optString("now").orEmpty()}，" +
                     "AUTO → ${auto?.optString("now").orEmpty()}"
             )
-            val (d, err) = api.delay(
+            var (d, err) = api.delay(
                 "AUTO",
                 testUrl = "https://www.google.com/generate_204",
                 timeoutMs = 8000,
             )
+            if (d == null) {
+                delay(3000)
+                val retry = api.delay(
+                    "AUTO",
+                    testUrl = "https://www.google.com/generate_204",
+                    timeoutMs = 8000,
+                )
+                d = retry.first
+                err = retry.second
+            }
             if (d != null) FileLogger.i("diag", "Google 出口自检：可达 ${d}ms")
             else FileLogger.w("diag", "Google 出口自检：失败 $err")
 
