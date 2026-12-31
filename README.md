@@ -14,6 +14,16 @@
 - **后台**：常驻前台通知、快捷开关 `TileService`、华为启动管理/电池优化引导、`WorkManager` 定时订阅更新。
 - **隐私**：零遥测、零上传；`allowBackup=false`；日志/配置导出统一脱敏（`password/uuid/secret/... → ***`）。
 
+## v1.0.3 / v1.0.4 模拟器实测修复
+
+在 Android 13 x86_64 模拟器上用本地 HTTP CONNECT 出口做端到端数据面验证，逐项定位并修复：
+
+- `dialer.DefaultSocketHook` → `VpnService.protect(fd)`，不再 `addDisallowedApplication(本包名)`，内核出站不再回环。
+- `gomobile bind -tags "cmfa with_gvisor"`：绕开 `/data/system/packages.xml` 权限拒绝，启用 `mixed` 栈。
+- TUN 地址对齐 mihomo v1.19.32 的 fake-ip 派生值 `198.18.0.1/30`、DNS `198.18.0.2`。
+- Geo 预取移到 `VpnService.Builder.establish()` 之前；移除 `GEOIP,cn,DIRECT`，避免国内 DoH 把 Google 域名解析到国内 CDN 后直连。
+- v1.0.4：修复 Android Keystore AES-GCM 导入订阅时的 `Caller-provided IV not permitted`（加密不传 IV、解密显式传 `GCMParameterSpec(128, iv)`），导入与「立即更新」均在模拟器复测通过。
+
 ## 构建
 
 无需本地环境：推送 tag `v*` 触发 GitHub Actions，自动编译内核 + 签名 APK 并发布 Release（签名密钥通过仓库 Secrets 注入）。本地构建见 `docs/BUILD.md`。
