@@ -43,6 +43,9 @@ object SettingsStore {
     private const val KEY_DENIED_APPS = "denied_apps"
     private const val KEY_THEME = "theme"
     private const val KEY_KEEPALIVE_SHOWN = "keepalive_shown"
+    private const val KEY_DNS_MODE = "dns_mode"
+    private const val KEY_CUSTOM_DNS = "custom_dns"
+    private const val KEY_FAKE_IP = "fake_ip"
 
     @Volatile
     private var ctx: Context? = null
@@ -195,6 +198,21 @@ object SettingsStore {
     var keepAliveShown: Boolean
         get() = prefs().getBoolean(KEY_KEEPALIVE_SHOWN, false)
         set(v) { prefs().edit().putBoolean(KEY_KEEPALIVE_SHOWN, v).apply() }
+
+    /** DNS 模式：doh（国内加密 DNS，默认）/ udp（本地明文）/ custom（自定义） */
+    var dnsMode: String
+        get() = prefs().getString(KEY_DNS_MODE, "doh") ?: "doh"
+        set(v) { prefs().edit().putString(KEY_DNS_MODE, v).apply() }
+
+    /** 自定义 DNS 服务器列表（每行一个，支持 IP 或 https:// DoH 地址） */
+    var customDns: String
+        get() = prefs().getString(KEY_CUSTOM_DNS, "") ?: ""
+        set(v) { prefs().edit().putString(KEY_CUSTOM_DNS, v).apply() }
+
+    /** fake-ip 开关：关闭后 DNS 返回真实 IP，规则按 IP 匹配（部分游戏/局域网兼容更好） */
+    var fakeIp: Boolean
+        get() = prefs().getBoolean(KEY_FAKE_IP, true)
+        set(v) { prefs().edit().putBoolean(KEY_FAKE_IP, v).apply() }
 
     /** 更新已有订阅的内容（定时更新 / 手动更新用，不产生新 id） */
     fun updateContent(id: String, content: String, nodeCount: Int): Boolean {

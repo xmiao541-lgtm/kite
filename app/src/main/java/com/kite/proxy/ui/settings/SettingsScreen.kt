@@ -40,8 +40,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kite.proxy.BuildConfig
 import com.kite.proxy.data.prefs.SettingsStore
 import com.kite.proxy.service.KeepAliveHelper
+import com.kite.proxy.core.ConfigBuilder
 import com.kite.proxy.ui.KiteStore
 import com.kite.proxy.ui.components.KiteCard
+import com.kite.proxy.ui.logs.LogsScreen
 import com.kite.proxy.ui.components.SectionTitle
 import com.kite.proxy.ui.components.SettingSwitch
 import com.kite.proxy.util.FileLogger
@@ -71,7 +73,15 @@ fun SettingsScreen() {
     var allowSet by remember { mutableStateOf(SettingsStore.allowedApps) }
     var denySet by remember { mutableStateOf(SettingsStore.deniedApps) }
     var status by remember { mutableStateOf<String?>(null) }
-    var showCoreLog by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
+    var dnsMode by remember { mutableStateOf(SettingsStore.dnsMode) }
+    var customDns by remember { mutableStateOf(SettingsStore.customDns) }
+    var fakeIp by remember { mutableStateOf(SettingsStore.fakeIp) }
+
+    if (showLogs) {
+        LogsScreen(onBack = { showLogs = false })
+        return
+    }
 
     LaunchedEffect(showAppPicker) {
         if (!showAppPicker || apps.isNotEmpty()) return@LaunchedEffect
@@ -149,6 +159,60 @@ fun SettingsScreen() {
                 onClick = { SettingsStore.testUrl = testUrl.ifBlank { "https://www.gstatic.com/generate_204" }; status = "测速地址已保存" },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("保存测速地址") }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text("DNS 解析", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "加密 DoH 可防 DNS 污染；若某网络下 DoH 不通可切本地 UDP 或自定义。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("doh" to "加密 DoH", "udp" to "本地 UDP", "custom" to "自定义").forEach { (v, label) ->
+                    OutlinedButton(
+                        onClick = {
+                            dnsMode = v
+                            SettingsStore.dnsMode = v
+                            status = "DNS 模式已切换为 $label，重新连接后生效"
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (dnsMode == v) "✓ $label" else label) }
+                }
+            }
+            if (dnsMode == "custom") {
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = customDns,
+                    onValueChange = { customDns = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("自定义 DNS（每行一个，支持 IP 或 https:// DoH）") },
+                    minLines = 2,
+                    maxLines = 4,
+                )
+                Spacer(Modifier.height(6.dp))
+                val preview = ConfigBuilder.resolveDns("custom", customDns).first
+                Text(
+                    "当前生效：${preview.joinToString("、")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(
+                    onClick = { SettingsStore.customDns = customDns; status = "自定义 DNS 已保存" },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("保存自定义 DNS") }
+            }
+            Spacer(Modifier.height(6.dp))
+            SettingSwitch(
+                title = "fake-ip 模式",
+                summary = "开启时按域名分流（推荐）；关闭后 DNS 返回真实 IP，兼容部分游戏/局域网",
+                checked = fakeIp,
+                onCheckedChange = {
+                    fakeIp = it
+                    SettingsStore.fakeIp = it
+                    status = "fake-ip 已${if (it) "开启" else "关闭"}，重新连接后生效"
+                },
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = { KiteStore.closeConnections() },
@@ -301,27 +365,9 @@ fun SettingsScreen() {
             ) { Text("复制诊断日志（脱敏）") }
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
-                onClick = { showCoreLog = !showCoreLog },
+                onClick = { showLogs = true },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (showCoreLog) "收起内核日志" else "查看内核日志 (core.log)") }
-            if (showCoreLog) {
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
-                ) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp)) {
-                        if (state.coreLog.isEmpty()) {
-                            Text("（暂无内核日志）", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                        } else {
-                            state.coreLog.forEach { line ->
-                                Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp)
-                            }
-                        }
-                    }
-                }
-            }
+            ) { Text("打开实时日志（过滤 / 搜索 / 暂停 / 复制）") }
         }
 
         // ---------- 关于 ----------

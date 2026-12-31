@@ -63,6 +63,38 @@ object ConfigBuilder {
     private const val GROUP_MAIN = "PROXY"
     private const val HEALTH_CHECK_URL = "https://www.gstatic.com/generate_204"
     private val STACKS = setOf("mixed", "gvisor", "system")
+    private val DEFAULT_DOH = listOf("https://doh.pub/dns-query", "https://dns.alidns.com/dns-query")
+    private val DEFAULT_UDP = listOf("223.5.5.5", "119.29.29.29")
+    private val IPV4 = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+    private val IPV6 = Regex("^[0-9a-fA-F:]+$")
+
+    /** 校验并解析自定义 DNS 条目（IPv4 / IPv6 / https:// DoH URL），非法项忽略。 */
+    fun parseCustomDns(raw: String): List<String> {
+        val out = LinkedHashSet<String>()
+        for (token in raw.split(Regex("[\\s,;]+"))) {
+            val s = token.trim()
+            if (s.isEmpty()) continue
+            val ok = when {
+                s.startsWith("https://", ignoreCase = true) -> s.length > "https://".length && s.contains('.')
+                IPV4.matches(s) -> s.split('.').all { it.toInt() in 0..255 }
+                s.contains(':') && IPV6.matches(s) -> true
+                else -> false
+            }
+            if (ok) out.add(s) else FileLogger.w("cfg", "忽略非法自定义 DNS 项：$s")
+        }
+        return out.toList()
+    }
+
+    /** 返回 (nameserver, proxy-server-nameserver)；供设置页预览与单测使用。 */
+    fun resolveDns(mode: String, custom: String): Pair<List<String>, List<String>> {
+        val ns = when (mode) {
+            "udp" -> DEFAULT_UDP
+            "custom" -> parseCustomDns(custom).ifEmpty { DEFAULT_DOH }
+            else -> DEFAULT_DOH
+        }
+        val proxyNs = listOf(ns.firstOrNull { !it.startsWith("https://", ignoreCase = true) } ?: DEFAULT_DOH.first())
+        return ns to proxyNs
+    }
 
     @Suppress("UNCHECKED_CAST")
     fun build(
@@ -73,6 +105,9 @@ object ConfigBuilder {
         stack: String = "mixed",
         testUrl: String = HEALTH_CHECK_URL,
         mode: String = "rule",
+        dnsMode: String = "doh",
+        customDns: String = "",
+        fakeIp: Boolean = true,
     ): RuntimeConfig {
         val loader = Yaml(SafeConstructor(LoaderOptions()))
         val root = loader.load<Any?>(sourceYaml) as? MutableMap<String, Any?>
@@ -132,20 +167,23 @@ object ConfigBuilder {
         val port = (20000..29999).random()
         val secret = randomHex(32)
 
+        val (nameserver, proxyServerNameserver) = resolveDns(dnsMode, customDns)
         val dns = linkedMapOf<String, Any?>(
             "enable" to true,
             "listen" to "0.0.0.0:1053",
             "ipv6" to ipv6,
-            "enhanced-mode" to "fake-ip",
+            "enhanced-mode" to if (fakeIp) "fake-ip" else "normal",
+            // fake-ip-range 必须保留：mihomo v1.19.32 的 parseTun 从它派生 TUN 地址 198.18.0.1/30，
+            // 与 Android VpnService 的地址严格对齐。
             "fake-ip-range" to "198.18.0.1/16",
             "fake-ip-filter" to listOf(
                 "*.lan", "*.local", "localhost.ptlogin2.qq.com",
                 "+.msftconnecttest.com", "+.msftncsi.com", "+.ntp.org",
                 "time.*.com", "ntp.*.com",
             ),
-            "default-nameserver" to listOf("223.5.5.5", "119.29.29.29"),
-            "nameserver" to listOf("https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"),
-            "proxy-server-nameserver" to listOf("https://doh.pub/dns-query"),
+            "default-nameserver" to DEFAULT_UDP,
+            "nameserver" to nameserver,
+            "proxy-server-nameserver" to proxyServerNameserver,
         )
 
         val selectedStack = stack.lowercase().takeIf { it in STACKS } ?: "mixed"
@@ -217,7 +255,7 @@ object ConfigBuilder {
         out.writeText(dump(config))
         // 仅本地文件：供「导出日志」时读取实时连接表（不含在导出内容里）
         File(dir, "api.json").writeText("""{"port":$port,"secret":"$secret"}""")
-        FileLogger.i("cfg", "配置已生成：规则 ${rules.size} 条，TUN stack=$selectedStack，出口组 $GROUP_MAIN → $GROUP_AUTO")
+        FileLogger.i("cfg", "配置已生成：规则 ${rules.size} 条，TUN stack=$selectedStack，DNS=$dnsMode(fake-ip=$fakeIp)，出口组 $GROUP_MAIN → $GROUP_AUTO")
 
         return RuntimeConfig(
             configPath = out.absolutePath,

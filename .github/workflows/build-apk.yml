@@ -88,6 +88,9 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kite-release.jks"
           echo "KEYSTORE_FILE=$RUNNER_TEMP/kite-release.jks" >> "$GITHUB_ENV"
 
+      - name: Run unit tests
+        run: gradle :app:testDebugUnitTest --no-daemon
+
       - name: Build release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}

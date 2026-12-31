@@ -188,6 +188,12 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "今日 ↓ ${Formatters.bytes(state.todayDown)} · ↑ ${Formatters.bytes(state.todayUp)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         if (state.vpnState is VpnState.Error) {

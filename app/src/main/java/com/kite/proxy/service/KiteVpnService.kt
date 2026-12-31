@@ -174,7 +174,7 @@ class KiteVpnService : VpnService() {
         val home = File(filesDir, "mihomo").apply { mkdirs() }
 
         // 0.5 先预取 Geo 数据：此时 TUN 还没建立，本 App 走物理网卡，DNS 正常。
-        // 一旦 TUN 建立、而内核尚未启动，任何本 App 的域名解析都会指向 172.19.0.2 且超时。
+        // 一旦 TUN 建立、而内核尚未启动，任何本 App 的域名解析都会指向虚拟 DNS 198.18.0.2 且超时。
         AssetPrefetcher.prepareGeo(home)
 
         // 1. 建立 TUN（授权已在 Activity 里通过 VpnService.prepare() 完成）
@@ -220,6 +220,9 @@ class KiteVpnService : VpnService() {
             stack = stack,
             testUrl = SettingsStore.testUrl,
             mode = SettingsStore.mode,
+            dnsMode = SettingsStore.dnsMode,
+            customDns = SettingsStore.customDns,
+            fakeIp = SettingsStore.fakeIp,
         )
         FileLogger.i("vpn", "配置已生成：${runtime.nodeCount} 个节点（控制端口 ${runtime.port}）")
         SettingsStore.lastConnected = true

@@ -24,6 +24,7 @@
 - Geo 预取移到 `VpnService.Builder.establish()` 之前；移除 `GEOIP,cn,DIRECT`，避免国内 DoH 把 Google 域名解析到国内 CDN 后直连。
 - v1.0.4：修复 Android Keystore AES-GCM 导入订阅时的 `Caller-provided IV not permitted`（加密不传 IV、解密显式传 `GCMParameterSpec(128, iv)`），导入与「立即更新」均在模拟器复测通过。
 - v1.0.5：修复诊断导出在主线程访问控制面导致「控制面不可达 / 当前节点为空」的问题（导出移到 IO 线程），并避免切 Tab 取消协程时误报「更新订阅失败」。
+- v1.0.6（架构 §9 阶段 5）：DNS 设置（加密 DoH / 本地 UDP / 自定义 DNS + fake-ip 开关）、每日流量累计（首页显示今日上下行）、实时日志页（内核/运行日志切换、级别过滤、搜索、暂停滚动、脱敏复制与导出）、`ConfigBuilder` 单元测试（3 项全绿）与 CI 单测步骤。
 
 ## 构建
 

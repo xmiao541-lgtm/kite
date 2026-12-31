@@ -4,6 +4,7 @@ import android.content.Context
 import com.kite.proxy.core.ClashApiClient
 import com.kite.proxy.data.prefs.ProfileMeta
 import com.kite.proxy.data.prefs.SettingsStore
+import com.kite.proxy.data.traffic.DailyTrafficStore
 import com.kite.proxy.parser.SubscriptionParser
 import com.kite.proxy.service.VpnController
 import com.kite.proxy.service.VpnState
@@ -48,6 +49,8 @@ data class KiteUiState(
     val downRate: Long = 0,
     val upTotal: Long = 0,
     val downTotal: Long = 0,
+    val todayUp: Long = 0,
+    val todayDown: Long = 0,
     val connections: Int = 0,
     val speedHistory: List<Int> = emptyList(),
     val connectedAt: Long = 0,
@@ -108,8 +111,9 @@ object KiteStore {
 
         if (state !is VpnState.Connected) {
             delayMap.clear()
-            _ui.update {
-                it.copy(
+            _ui.update { prev ->
+                if (prev.vpnState is VpnState.Connected) DailyTrafficStore.flushOnDisconnect()
+                prev.copy(
                     vpnState = state,
                     mode = SettingsStore.mode,
                     theme = SettingsStore.theme,
@@ -120,6 +124,8 @@ object KiteStore {
                     downRate = 0,
                     upTotal = 0,
                     downTotal = 0,
+                    todayUp = DailyTrafficStore.today().first,
+                    todayDown = DailyTrafficStore.today().second,
                     connections = 0,
                     speedHistory = emptyList(),
                     connectedAt = 0,
@@ -170,6 +176,7 @@ object KiteStore {
             }
             val up = traffic?.optLong("up", 0) ?: 0
             val down = traffic?.optLong("down", 0) ?: 0
+            val (todayUp, todayDown) = DailyTrafficStore.sample(up, down)
             val history = (prev.speedHistory + (up + down).toInt()).takeLast(60)
             val connectedAt = if (prev.connectedAt > 0) prev.connectedAt else System.currentTimeMillis()
             prev.copy(
@@ -183,6 +190,8 @@ object KiteStore {
                 downRate = down,
                 upTotal = conns?.optLong("uploadTotal", 0) ?: prev.upTotal,
                 downTotal = conns?.optLong("downloadTotal", 0) ?: prev.downTotal,
+                todayUp = todayUp,
+                todayDown = todayDown,
                 connections = conns?.optJSONArray("connections")?.length() ?: 0,
                 speedHistory = history,
                 connectedAt = connectedAt,
