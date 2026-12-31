@@ -2,6 +2,7 @@ package com.kite.proxy.data.prefs
 
 import android.content.Context
 import com.kite.proxy.data.crypto.KeystoreCipher
+import com.kite.proxy.util.FileLogger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -122,8 +123,11 @@ object SettingsStore {
         val meta = list().firstOrNull { it.id == id } ?: return null
         val f = File(profileDir(), "$id.enc")
         if (!f.exists()) return null
-        val content = runCatching { KeystoreCipher.decrypt(f.readText()) }.getOrNull() ?: return null
-        val url = meta.urlEnc.let { runCatching { KeystoreCipher.decrypt(it) }.getOrDefault("") }
+        val content = runCatching { KeystoreCipher.decrypt(f.readText()) }.getOrElse { t ->
+            FileLogger.e("store", "订阅解密失败：${meta.name}", t)
+            return null
+        }
+        val url = meta.urlEnc.let { runCatching { KeystoreCipher.decrypt(it) }.getOrElse { "" } }
         return Profile(meta, url, content)
     }
 
