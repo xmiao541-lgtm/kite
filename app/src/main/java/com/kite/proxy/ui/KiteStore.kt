@@ -10,6 +10,7 @@ import com.kite.proxy.service.VpnState
 import com.kite.proxy.util.FileLogger
 import com.kite.proxy.util.Redactor
 import com.kite.proxy.util.SourceLoader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -262,6 +263,7 @@ object KiteStore {
             _ui.update { it.copy(profiles = SettingsStore.list()) }
             null
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             FileLogger.e("ui", "导入订阅失败", t)
             t.message ?: "导入失败"
         }
@@ -283,6 +285,7 @@ object KiteStore {
             _ui.update { it.copy(profiles = SettingsStore.list()) }
             null
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             FileLogger.w("ui", "更新订阅失败：${t.message}")
             t.message ?: "更新失败"
         }
@@ -302,8 +305,8 @@ object KiteStore {
         _ui.update { it.copy(profiles = SettingsStore.list()) }
     }
 
-    /** 生成脱敏诊断：返回 (精简剪贴板文本, 完整文件路径) */
-    fun exportDiagnostics(context: Context): Pair<String, String> {
+    /** 生成脱敏诊断：返回 (精简剪贴板文本, 完整文件路径)；控制面请求必须在 IO 线程执行 */
+    suspend fun exportDiagnostics(context: Context): Pair<String, String> = withContext(Dispatchers.IO) {
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
         val kiteAll = runCatching { File(context.filesDir, "logs/kite.log").readText() }.getOrDefault("（无）")
         val coreAll = runCatching { File(context.filesDir, "mihomo/logs/core.log").readText() }.getOrDefault("（无）")
@@ -387,6 +390,6 @@ object KiteStore {
         }
         val safeBrief = Redactor.sanitize(brief)
         FileLogger.i("ui", "诊断已复制（精简 ${safeBrief.length / 1024} KB），完整版：$savedPath")
-        return safeBrief to savedPath
+        safeBrief to savedPath
     }
 }
