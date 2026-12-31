@@ -14,6 +14,10 @@ data class ProfileMeta(
     val urlEnc: String,
     val updatedAt: Long,
     val nodeCount: Int,
+    /** subscription-userinfo JSON（流量/到期），不含任何凭据 */
+    val userInfo: String? = null,
+    /** 是否参与 WorkManager 定时更新 */
+    val autoUpdate: Boolean = true,
 )
 
 data class Profile(
@@ -46,6 +50,7 @@ object SettingsStore {
     private const val KEY_DNS_MODE = "dns_mode"
     private const val KEY_CUSTOM_DNS = "custom_dns"
     private const val KEY_FAKE_IP = "fake_ip"
+    private const val KEY_BOOT_AUTO = "boot_auto_connect"
 
     @Volatile
     private var ctx: Context? = null
@@ -68,6 +73,8 @@ object SettingsStore {
                 urlEnc = o.optString("urlEnc"),
                 updatedAt = o.optLong("updatedAt"),
                 nodeCount = o.optInt("nodeCount"),
+                userInfo = o.optString("userInfo").takeIf { it.isNotBlank() },
+                autoUpdate = o.optBoolean("autoUpdate", true),
             )
         }
     }
@@ -75,19 +82,26 @@ object SettingsStore {
     private fun writeList(items: List<ProfileMeta>) {
         val arr = JSONArray()
         for (p in items) {
-            arr.put(
-                JSONObject()
-                    .put("id", p.id)
-                    .put("name", p.name)
-                    .put("urlEnc", p.urlEnc)
-                    .put("updatedAt", p.updatedAt)
-                    .put("nodeCount", p.nodeCount)
-            )
+            val o = JSONObject()
+                .put("id", p.id)
+                .put("name", p.name)
+                .put("urlEnc", p.urlEnc)
+                .put("updatedAt", p.updatedAt)
+                .put("nodeCount", p.nodeCount)
+                .put("autoUpdate", p.autoUpdate)
+            if (!p.userInfo.isNullOrBlank()) o.put("userInfo", p.userInfo)
+            arr.put(o)
         }
         prefs().edit().putString(KEY_LIST, arr.toString()).apply()
     }
 
-    fun save(name: String, sourceUrl: String, content: String, nodeCount: Int): ProfileMeta {
+    fun save(
+        name: String,
+        sourceUrl: String,
+        content: String,
+        nodeCount: Int,
+        userInfo: String? = null,
+    ): ProfileMeta {
         val id = UUID.randomUUID().toString()
         val enc = KeystoreCipher.encrypt(content)
         File(profileDir(), "$id.enc").writeText(enc)
@@ -97,6 +111,7 @@ object SettingsStore {
             urlEnc = if (sourceUrl.isBlank()) "" else KeystoreCipher.encrypt(sourceUrl),
             updatedAt = System.currentTimeMillis(),
             nodeCount = nodeCount,
+            userInfo = userInfo,
         )
         val kept = list().filter { it.id != id }.toMutableList()
         // 同一 URL 视为同一订阅，更新内容而不是重复添加
@@ -110,6 +125,7 @@ object SettingsStore {
                     name = meta.name,
                     updatedAt = meta.updatedAt,
                     nodeCount = nodeCount,
+                    userInfo = userInfo ?: existing.userInfo,
                 )
                 writeList(kept.map { if (it.id == existing.id) updated else it })
                 setActiveId(updated.id)
@@ -172,6 +188,11 @@ object SettingsStore {
         get() = prefs().getBoolean(KEY_LAST_CONNECTED, false)
         set(v) { prefs().edit().putBoolean(KEY_LAST_CONNECTED, v).apply() }
 
+    /** 开机自动连接：默认关闭，避免误连；开启后仅在上次为连接态时恢复 */
+    var autoConnectOnBoot: Boolean
+        get() = prefs().getBoolean(KEY_BOOT_AUTO, false)
+        set(v) { prefs().edit().putBoolean(KEY_BOOT_AUTO, v).apply() }
+
     /** 分应用代理模式：off（全部走 VPN）/ allow（白名单）/ deny（黑名单） */
     var appProxyMode: String
         get() = prefs().getString(KEY_APP_PROXY, "off") ?: "off"
@@ -214,14 +235,95 @@ object SettingsStore {
         get() = prefs().getBoolean(KEY_FAKE_IP, true)
         set(v) { prefs().edit().putBoolean(KEY_FAKE_IP, v).apply() }
 
-    /** 更新已有订阅的内容（定时更新 / 手动更新用，不产生新 id） */
-    fun updateContent(id: String, content: String, nodeCount: Int): Boolean {
+    /** 更新已有订阅的内容（定时更新 / 手动更新用，不产生新 id）；返回内容是否有变化 */
+    fun updateContent(
+        id: String,
+        content: String,
+        nodeCount: Int,
+        userInfo: String? = null,
+    ): Boolean {
         val meta = list().firstOrNull { it.id == id } ?: return false
-        File(profileDir(), "$id.enc").writeText(KeystoreCipher.encrypt(content))
+        val f = File(profileDir(), "$id.enc")
+        val oldContent = runCatching { if (f.exists()) KeystoreCipher.decrypt(f.readText()) else "" }.getOrDefault("")
+        val changed = oldContent != content
+        if (changed) f.writeText(KeystoreCipher.encrypt(content))
+        else if (meta.nodeCount == nodeCount && meta.userInfo == userInfo) return false
         writeList(list().map {
-            if (it.id == id) it.copy(updatedAt = System.currentTimeMillis(), nodeCount = nodeCount) else it
+            if (it.id == id) {
+                it.copy(
+                    updatedAt = if (changed) System.currentTimeMillis() else it.updatedAt,
+                    nodeCount = nodeCount,
+                    userInfo = userInfo ?: it.userInfo,
+                )
+            } else it
         })
-        return true
+        return changed
+    }
+
+    fun setProfileAutoUpdate(id: String, enabled: Boolean) {
+        writeList(list().map { if (it.id == id) it.copy(autoUpdate = enabled) else it })
+    }
+
+    /** 备份恢复：以明文原文重新加密入库，保留原 id */
+    fun importProfile(
+        name: String,
+        sourceUrl: String,
+        content: String,
+        nodeCount: Int,
+        userInfo: String? = null,
+        updatedAt: Long = System.currentTimeMillis(),
+    ): ProfileMeta {
+        val id = UUID.randomUUID().toString()
+        File(profileDir(), "$id.enc").writeText(KeystoreCipher.encrypt(content))
+        val meta = ProfileMeta(
+            id = id,
+            name = name.ifBlank { "导入订阅" },
+            urlEnc = if (sourceUrl.isBlank()) "" else KeystoreCipher.encrypt(sourceUrl),
+            updatedAt = updatedAt,
+            nodeCount = nodeCount,
+            userInfo = userInfo,
+        )
+        writeList(listOf(meta) + list())
+        if (activeId() == null) setActiveId(id)
+        return meta
+    }
+
+    /** 设置快照（明文，不含凭据），用于 .kitebak 备份 */
+    fun settingsSnapshot(): String = JSONObject()
+        .put("mode", mode)
+        .put("ipv6", ipv6)
+        .put("tunStack", tunStack)
+        .put("testUrl", testUrl)
+        .put("autoUpdate", autoUpdate)
+        .put("appProxyMode", appProxyMode)
+        .put("allowedApps", JSONArray(allowedApps.toList()))
+        .put("deniedApps", JSONArray(deniedApps.toList()))
+        .put("theme", theme)
+        .put("dnsMode", dnsMode)
+        .put("customDns", customDns)
+        .put("fakeIp", fakeIp)
+        .put("autoConnectOnBoot", autoConnectOnBoot)
+        .toString()
+
+    fun applySettingsSnapshot(json: String) {
+        val o = runCatching { JSONObject(json) }.getOrNull() ?: return
+        if (o.has("mode")) mode = o.optString("mode", mode)
+        if (o.has("ipv6")) ipv6 = o.optBoolean("ipv6", ipv6)
+        if (o.has("tunStack")) tunStack = o.optString("tunStack", tunStack)
+        if (o.has("testUrl")) testUrl = o.optString("testUrl", testUrl)
+        if (o.has("autoUpdate")) autoUpdate = o.optBoolean("autoUpdate", autoUpdate)
+        if (o.has("appProxyMode")) appProxyMode = o.optString("appProxyMode", appProxyMode)
+        if (o.has("allowedApps")) allowedApps = o.optJSONArray("allowedApps")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it) }.toSet()
+        } ?: emptySet()
+        if (o.has("deniedApps")) deniedApps = o.optJSONArray("deniedApps")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it) }.toSet()
+        } ?: emptySet()
+        if (o.has("theme")) theme = o.optString("theme", theme)
+        if (o.has("dnsMode")) dnsMode = o.optString("dnsMode", dnsMode)
+        if (o.has("customDns")) customDns = o.optString("customDns", customDns)
+        if (o.has("fakeIp")) fakeIp = o.optBoolean("fakeIp", fakeIp)
+        if (o.has("autoConnectOnBoot")) autoConnectOnBoot = o.optBoolean("autoConnectOnBoot", autoConnectOnBoot)
     }
 
     /** 当前正在使用的订阅原文；没有则回退到阶段 0 的 probe-source.yaml */

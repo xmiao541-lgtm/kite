@@ -1,7 +1,8 @@
 package com.kite.proxy.ui.nodes
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,10 +16,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,13 +36,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kite.proxy.service.VpnState
 import com.kite.proxy.ui.KiteStore
-import com.kite.proxy.ui.KiteUiState
+import com.kite.proxy.ui.components.ChipTone
 import com.kite.proxy.ui.components.DelayBadge
+import com.kite.proxy.ui.components.KiteButton
 import com.kite.proxy.ui.components.KiteCard
 import com.kite.proxy.ui.components.SectionTitle
+import com.kite.proxy.ui.components.StatusChip
 import com.kite.proxy.ui.components.StatusDot
 import com.kite.proxy.ui.theme.KiteColors
 
+/** 节点页（FlClash 代理组风格）：分组卡片、协议胶囊、延迟色标、选中态描边。 */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun NodesScreen() {
@@ -53,34 +57,41 @@ fun NodesScreen() {
     var nodes = state.nodes.filter {
         query.isBlank() || it.name.contains(query, ignoreCase = true) || it.type.contains(query, ignoreCase = true)
     }
-    if (sortByDelay) {
-        nodes = nodes.sortedBy { it.delay ?: Int.MAX_VALUE }
-    }
+    if (sortByDelay) nodes = nodes.sortedBy { it.delay ?: Int.MAX_VALUE }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.weight(1f),
-                label = { Text("搜索节点 / 协议") },
-                singleLine = true,
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("节点", style = MaterialTheme.typography.headlineMedium)
+            StatusChip(
+                label = "${state.nodes.size} 个节点",
+                tone = if (connected) ChipTone.OK else ChipTone.IDLE,
+                dot = connected,
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("搜索节点 / 协议") },
+            shape = RoundedCornerShape(KiteColors.ControlCorner),
+            singleLine = true,
+        )
+        Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
+            KiteButton(
+                text = if (sortByDelay) "✓ 延迟升序" else "默认排序",
                 onClick = { sortByDelay = !sortByDelay },
                 enabled = connected,
-            ) {
-                Text(if (sortByDelay) "延迟升序" else "默认排序")
-            }
-            Button(
+                secondary = true,
+                modifier = Modifier.weight(1f),
+            )
+            KiteButton(
+                text = "测速全部",
                 onClick = { KiteStore.testAll() },
                 enabled = connected && nodes.isNotEmpty(),
-            ) {
-                Text("测速全部")
-            }
+                modifier = Modifier.weight(1f),
+            )
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -88,7 +99,7 @@ fun NodesScreen() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
         if (!connected) {
             KiteCard {
@@ -106,20 +117,28 @@ fun NodesScreen() {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 KiteCard {
-                    SectionTitle("自动选择组 (AUTO)")
-                    Spacer(Modifier.height(6.dp))
+                    SectionTitle("自动选择组", trailing = {
+                        StatusChip("AUTO", tone = ChipTone.OK, dot = true)
+                    })
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusDot(state.autoNode.isNotBlank())
                         Text(
                             state.autoNode.ifBlank { "正在检测最快节点…" },
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f),
+                            maxLines = 1,
                         )
-                        OutlinedButton(onClick = { KiteStore.testNode("AUTO") }) { Text("测速") }
+                        val autoDelay = state.nodes.firstOrNull { it.name == state.autoNode }?.delay
+                        DelayBadge(autoDelay)
+                        KiteButton(text = "测速", onClick = { KiteStore.testNode("AUTO") }, secondary = true)
                     }
                 }
             }
             item {
+                Spacer(Modifier.height(6.dp))
                 SectionTitle("节点选择 (${nodes.size})", trailing = {
                     Text("当前 ${state.currentNode.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, color = KiteColors.Muted)
                 })
@@ -149,16 +168,27 @@ private fun NodeRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(KiteColors.BlockCorner)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface)
+            .clip(shape)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surface)
+            .border(
+                if (selected) 1.5.dp else 1.dp,
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline,
+                shape,
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StatusDot(selected)
+        Box(
+            Modifier
+                .size(4.dp)
+                .clip(CircleShape)
+                .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+        )
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -168,10 +198,16 @@ private fun NodeRow(
                 maxLines = 1,
             )
             if (type.isNotBlank()) {
+                Spacer(Modifier.height(3.dp))
                 Text(
                     type.uppercase(),
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
                 )
             }
         }

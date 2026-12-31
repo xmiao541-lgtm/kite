@@ -26,17 +26,22 @@ class SubscriptionUpdateWorker(
             SettingsStore.init(applicationContext)
             KiteStore.start(applicationContext)
             var changed = false
+            var failed = false
             for (meta in SettingsStore.list()) {
-                if (meta.urlEnc.isBlank()) continue
-                val err = KiteStore.updateProfile(meta.id)
-                if (err == null) changed = true
-                else FileLogger.w("work", "订阅「${meta.name}」更新失败：$err")
+                if (!meta.autoUpdate || meta.urlEnc.isBlank()) continue
+                val result = KiteStore.refreshProfile(meta.id)
+                if (result.error != null) {
+                    failed = true
+                    FileLogger.w("work", "订阅「${meta.name}」更新失败：${result.error}")
+                } else if (result.changed) {
+                    changed = true
+                }
             }
             if (changed && VpnController.state.value is VpnState.Connected) {
-                FileLogger.i("work", "订阅已更新，重载当前连接")
+                FileLogger.i("work", "订阅内容已变化，重载当前连接")
                 VpnController.reload(applicationContext)
             }
-            Result.success()
+            if (failed) Result.retry() else Result.success()
         } catch (t: Throwable) {
             FileLogger.e("work", "定时更新异常", t)
             Result.retry()

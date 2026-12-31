@@ -12,8 +12,8 @@ android {
         applicationId = "com.kite.proxy"
         minSdk = 29
         targetSdk = 35
-        versionCode = 24
-        versionName = "1.0.6"
+        versionCode = 25
+        versionName = "1.0.7"
         // 正式包只带 arm64（华为 P70 Pro 等现代设备）；
         // 本地模拟器回归测试时设 KITE_X86_ONLY=1 编 x86_64 测试包，不改变正式产物。
         ndk {
@@ -41,8 +41,9 @@ android {
 
     buildTypes {
         release {
-            // 阶段 0 关闭混淆：避免 gomobile 生成的类被裁掉，阶段 7 再开
-            isMinifyEnabled = false
+            // 阶段 7：开启 R8 混淆与资源压缩；gomobile / ZXing / WorkManager 的保留规则见 proguard-rules.pro
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (ksFile.isNullOrBlank()) {
                 // 只有真的要打 release 包时才报错，assembleDebug 不受影响
@@ -86,9 +87,16 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.snakeyaml)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.core.splashscreen)
+    implementation(libs.zxing.core)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     // 内核：由 native/core 经 gomobile bind 生成（CI 或本地脚本产出，不入库）
     implementation(files("libs/libclash.aar"))
     implementation(libs.androidx.compose.ui.tooling.preview)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }

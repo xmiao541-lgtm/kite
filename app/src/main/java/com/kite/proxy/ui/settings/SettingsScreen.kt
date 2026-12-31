@@ -1,7 +1,6 @@
 package com.kite.proxy.ui.settings
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.Arrangement
@@ -14,15 +13,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,17 +30,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kite.proxy.BuildConfig
+import com.kite.proxy.core.ConfigBuilder
 import com.kite.proxy.data.prefs.SettingsStore
 import com.kite.proxy.service.KeepAliveHelper
-import com.kite.proxy.core.ConfigBuilder
 import com.kite.proxy.ui.KiteStore
+import com.kite.proxy.ui.components.KiteButton
 import com.kite.proxy.ui.components.KiteCard
-import com.kite.proxy.ui.logs.LogsScreen
 import com.kite.proxy.ui.components.SectionTitle
+import com.kite.proxy.ui.components.SegmentedBar
 import com.kite.proxy.ui.components.SettingSwitch
+import com.kite.proxy.ui.logs.LogsScreen
 import com.kite.proxy.util.FileLogger
 import com.kite.proxy.util.HuaweiCompat
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +50,7 @@ import kotlinx.coroutines.withContext
 
 private data class InstalledApp(val label: String, val pkg: String)
 
+/** 设置页（FlClash 风格分组卡片 + 统一分段控件） */
 @Composable
 fun SettingsScreen() {
     val context = LocalContext.current
@@ -74,12 +71,17 @@ fun SettingsScreen() {
     var denySet by remember { mutableStateOf(SettingsStore.deniedApps) }
     var status by remember { mutableStateOf<String?>(null) }
     var showLogs by remember { mutableStateOf(false) }
+    var showBackup by remember { mutableStateOf(false) }
     var dnsMode by remember { mutableStateOf(SettingsStore.dnsMode) }
     var customDns by remember { mutableStateOf(SettingsStore.customDns) }
     var fakeIp by remember { mutableStateOf(SettingsStore.fakeIp) }
 
     if (showLogs) {
         LogsScreen(onBack = { showLogs = false })
+        return
+    }
+    if (showBackup) {
+        BackupScreen(onBack = { showBackup = false })
         return
     }
 
@@ -110,10 +112,14 @@ fun SettingsScreen() {
     ) {
         Text("设置", style = MaterialTheme.typography.headlineMedium)
 
+        status?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+
         // ---------- 网络 ----------
         KiteCard {
             SectionTitle("网络与 TUN")
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Spacer(Modifier.height(10.dp))
             SettingSwitch(
                 title = "IPv6",
                 summary = "开启后同时接管 IPv6 路由；部分网络异常时可关闭",
@@ -124,29 +130,25 @@ fun SettingsScreen() {
                     status = "已保存，重新连接后生效"
                 },
             )
-            HorizontalDivider()
-            Text("TUN 栈", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(10.dp))
+            Text("TUN 栈", style = MaterialTheme.typography.bodyMedium)
             Text(
                 "mixed 为架构默认；若数据面异常可切 gvisor / system 实测",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("mixed", "gvisor", "system").forEach { s ->
-                    OutlinedButton(
-                        onClick = {
-                            stack = s
-                            SettingsStore.tunStack = s
-                            status = "已切换 TUN 栈为 $s，重新连接后生效"
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(if (stack == s) "✓ $s" else s)
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
+            SegmentedBar(
+                items = listOf("mixed" to "mixed", "gvisor" to "gvisor", "system" to "system"),
+                selected = stack,
+                onSelect = {
+                    stack = it
+                    SettingsStore.tunStack = it
+                    status = "已切换 TUN 栈为 $it，重新连接后生效"
+                },
+            )
+            Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = testUrl,
                 onValueChange = { testUrl = it },
@@ -155,11 +157,18 @@ fun SettingsScreen() {
                 singleLine = true,
             )
             Spacer(Modifier.height(6.dp))
-            Button(
-                onClick = { SettingsStore.testUrl = testUrl.ifBlank { "https://www.gstatic.com/generate_204" }; status = "测速地址已保存" },
+            KiteButton(
+                text = "保存测速地址",
+                onClick = {
+                    SettingsStore.testUrl = testUrl.ifBlank { "https://www.gstatic.com/generate_204" }
+                    status = "测速地址已保存"
+                },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("保存测速地址") }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                secondary = true,
+            )
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(10.dp))
             Text("DNS 解析", style = MaterialTheme.typography.bodyMedium)
             Text(
                 "加密 DoH 可防 DNS 污染；若某网络下 DoH 不通可切本地 UDP 或自定义。",
@@ -167,18 +176,15 @@ fun SettingsScreen() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("doh" to "加密 DoH", "udp" to "本地 UDP", "custom" to "自定义").forEach { (v, label) ->
-                    OutlinedButton(
-                        onClick = {
-                            dnsMode = v
-                            SettingsStore.dnsMode = v
-                            status = "DNS 模式已切换为 $label，重新连接后生效"
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text(if (dnsMode == v) "✓ $label" else label) }
-                }
-            }
+            SegmentedBar(
+                items = listOf("doh" to "加密 DoH", "udp" to "本地 UDP", "custom" to "自定义"),
+                selected = dnsMode,
+                onSelect = {
+                    dnsMode = it
+                    SettingsStore.dnsMode = it
+                    status = "DNS 模式已切换，重新连接后生效"
+                },
+            )
             if (dnsMode == "custom") {
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
@@ -197,10 +203,12 @@ fun SettingsScreen() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(6.dp))
-                Button(
+                KiteButton(
+                    text = "保存自定义 DNS",
                     onClick = { SettingsStore.customDns = customDns; status = "自定义 DNS 已保存" },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("保存自定义 DNS") }
+                    secondary = true,
+                )
             }
             Spacer(Modifier.height(6.dp))
             SettingSwitch(
@@ -214,33 +222,35 @@ fun SettingsScreen() {
                 },
             )
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(
+            KiteButton(
+                text = "断开全部活动连接",
                 onClick = { KiteStore.closeConnections() },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("断开全部活动连接") }
+                secondary = true,
+            )
         }
 
         // ---------- 分应用代理 ----------
         KiteCard {
             SectionTitle("分应用代理")
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("off" to "全部", "allow" to "白名单", "deny" to "黑名单").forEach { (v, label) ->
-                    OutlinedButton(
-                        onClick = {
-                            appProxy = v
-                            SettingsStore.appProxyMode = v
-                            status = "分应用模式已保存，重新连接后生效"
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text(if (appProxy == v) "✓ $label" else label) }
-                }
-            }
+            Spacer(Modifier.height(10.dp))
+            SegmentedBar(
+                items = listOf("off" to "全部", "allow" to "白名单", "deny" to "黑名单"),
+                selected = appProxy,
+                onSelect = {
+                    appProxy = it
+                    SettingsStore.appProxyMode = it
+                    status = "分应用模式已保存，重新连接后生效"
+                },
+            )
             if (appProxy != "off") {
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = { showAppPicker = !showAppPicker }) {
-                    Text(if (showAppPicker) "收起应用列表" else "选择应用（已选 ${if (appProxy == "allow") allowSet.size else denySet.size}）")
-                }
+                Spacer(Modifier.height(10.dp))
+                KiteButton(
+                    text = if (showAppPicker) "收起应用列表" else "选择应用（已选 ${if (appProxy == "allow") allowSet.size else denySet.size}）",
+                    onClick = { showAppPicker = !showAppPicker },
+                    modifier = Modifier.fillMaxWidth(),
+                    secondary = true,
+                )
                 if (showAppPicker) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -263,9 +273,7 @@ fun SettingsScreen() {
                         filtered.forEach { app ->
                             val checked = app.pkg in selected
                             Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 2.dp),
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Checkbox(
@@ -290,13 +298,13 @@ fun SettingsScreen() {
             }
         }
 
-        // ---------- 订阅与主题 ----------
+        // ---------- 订阅与外观 ----------
         KiteCard {
             SectionTitle("订阅与外观")
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Spacer(Modifier.height(10.dp))
             SettingSwitch(
                 title = "自动更新订阅",
-                summary = "后台每 6 小时检查并更新已导入的订阅（订阅原文 Keystore 加密存储）",
+                summary = "后台每 6 小时检查并更新已开启自动更新的订阅（原文 Keystore 加密存储）",
                 checked = autoUpdate,
                 onCheckedChange = {
                     autoUpdate = it
@@ -304,45 +312,73 @@ fun SettingsScreen() {
                     com.kite.proxy.work.SubscriptionUpdateWorker.schedule(context, it)
                 },
             )
-            HorizontalDivider()
-            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(10.dp))
             Text("主题", style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色").forEach { (v, label) ->
-                    OutlinedButton(
-                        onClick = { theme = v; SettingsStore.theme = v },
-                        modifier = Modifier.weight(1f),
-                    ) { Text(if (theme == v) "✓ $label" else label) }
-                }
-            }
+            Spacer(Modifier.height(8.dp))
+            SegmentedBar(
+                items = listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"),
+                selected = theme,
+                onSelect = { theme = it; SettingsStore.theme = it },
+            )
+        }
+
+        // ---------- 备份与恢复 ----------
+        KiteCard {
+            SectionTitle("备份与恢复", trailing = {
+                Text("口令加密", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            })
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "将订阅原文与设置导出为 .kitebak 口令加密文件，换机后可恢复，全程离线。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            KiteButton(
+                text = "导出 / 恢复备份",
+                onClick = { showBackup = true },
+                modifier = Modifier.fillMaxWidth(),
+                secondary = true,
+            )
         }
 
         // ---------- 保活 ----------
         KiteCard {
             SectionTitle("保活与后台")
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Spacer(Modifier.height(10.dp))
             val ignoring = KeepAliveHelper.isIgnoringBatteryOptimizations(context)
             Text(
                 "电池优化：${if (ignoring) "已忽略 ✓" else "未忽略（可能导致后台断连）"}",
                 style = MaterialTheme.typography.bodySmall,
             )
             if (!ignoring) {
-                Spacer(Modifier.height(6.dp))
-                Button(onClick = { KeepAliveHelper.requestIgnoreBattery(context) }) {
-                    Text("忽略电池优化")
-                }
-            }
-            if (HuaweiCompat.isHuawei()) {
                 Spacer(Modifier.height(8.dp))
+                KiteButton(onClick = { KeepAliveHelper.requestIgnoreBattery(context) }, text = "忽略电池优化")
+            }
+            Spacer(Modifier.height(6.dp))
+            SettingSwitch(
+                title = "开机自动连接",
+                summary = "默认关闭；开启后仅在开机且上次处于连接态时恢复代理",
+                checked = SettingsStore.autoConnectOnBoot,
+                onCheckedChange = { SettingsStore.autoConnectOnBoot = it },
+            )
+            if (HuaweiCompat.isHuawei()) {
+                Spacer(Modifier.height(10.dp))
                 Text(
                     "华为设备请将 Kite 的「应用启动管理」改为手动管理，并打开自启动 / 关联启动 / 后台活动，且在最近任务中下拉锁定。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(6.dp))
-                OutlinedButton(onClick = {
-                    status = if (KeepAliveHelper.openStartupManager(context)) "已打开启动管理" else "未能打开，请手动进入设置"
-                }) { Text("打开华为应用启动管理") }
+                Spacer(Modifier.height(8.dp))
+                KiteButton(
+                    text = "打开华为应用启动管理",
+                    onClick = {
+                        status = if (KeepAliveHelper.openStartupManager(context)) "已打开启动管理" else "未能打开，请手动进入设置"
+                    },
+                    secondary = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 
@@ -351,8 +387,9 @@ fun SettingsScreen() {
             SectionTitle("诊断日志", trailing = {
                 Text("脱敏导出", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             })
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Button(
+            Spacer(Modifier.height(10.dp))
+            KiteButton(
+                text = "复制诊断日志（脱敏）",
                 onClick = {
                     scope.launch {
                         val (brief, path) = KiteStore.exportDiagnostics(context)
@@ -362,18 +399,20 @@ fun SettingsScreen() {
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("复制诊断日志（脱敏）") }
-            Spacer(Modifier.height(6.dp))
-            OutlinedButton(
+            )
+            Spacer(Modifier.height(8.dp))
+            KiteButton(
+                text = "打开实时日志（过滤 / 搜索 / 暂停 / 复制）",
                 onClick = { showLogs = true },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("打开实时日志（过滤 / 搜索 / 暂停 / 复制）") }
+                secondary = true,
+            )
         }
 
         // ---------- 关于 ----------
         KiteCard {
             SectionTitle("关于")
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Spacer(Modifier.height(8.dp))
             Text("Kite ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodyMedium)
             Text("内核 mihomo ${state.coreVersion.ifBlank { "未连接" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
@@ -387,10 +426,6 @@ fun SettingsScreen() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-
-        status?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
     }
 }

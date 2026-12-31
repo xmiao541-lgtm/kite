@@ -5,12 +5,13 @@ import com.kite.proxy.core.ClashApiClient
 import com.kite.proxy.data.prefs.ProfileMeta
 import com.kite.proxy.data.prefs.SettingsStore
 import com.kite.proxy.data.traffic.DailyTrafficStore
+import com.kite.proxy.parser.FetchedSubscription
+import com.kite.proxy.parser.SubscriptionFetcher
 import com.kite.proxy.parser.SubscriptionParser
 import com.kite.proxy.service.VpnController
 import com.kite.proxy.service.VpnState
 import com.kite.proxy.util.FileLogger
 import com.kite.proxy.util.Redactor
-import com.kite.proxy.util.SourceLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,8 @@ data class NodeItem(
     val selected: Boolean,
 )
 
+data class ProfileUpdateResult(val error: String?, val changed: Boolean)
+
 data class KiteUiState(
     val vpnState: VpnState = VpnState.Disconnected,
     val mode: String = "rule",
@@ -53,6 +56,7 @@ data class KiteUiState(
     val todayDown: Long = 0,
     val connections: Int = 0,
     val speedHistory: List<Int> = emptyList(),
+    val upHistory: List<Int> = emptyList(),
     val connectedAt: Long = 0,
     val profiles: List<ProfileMeta> = emptyList(),
     val coreVersion: String = "",
@@ -128,6 +132,7 @@ object KiteStore {
                     todayDown = DailyTrafficStore.today().second,
                     connections = 0,
                     speedHistory = emptyList(),
+                    upHistory = emptyList(),
                     connectedAt = 0,
                     coreVersion = "",
                     coreLog = coreLog,
@@ -177,7 +182,8 @@ object KiteStore {
             val up = traffic?.optLong("up", 0) ?: 0
             val down = traffic?.optLong("down", 0) ?: 0
             val (todayUp, todayDown) = DailyTrafficStore.sample(up, down)
-            val history = (prev.speedHistory + (up + down).toInt()).takeLast(60)
+            val history = (prev.speedHistory + down.toInt()).takeLast(60)
+            val upHist = (prev.upHistory + up.toInt()).takeLast(60)
             val connectedAt = if (prev.connectedAt > 0) prev.connectedAt else System.currentTimeMillis()
             prev.copy(
                 vpnState = state,
@@ -194,6 +200,7 @@ object KiteStore {
                 todayDown = todayDown,
                 connections = conns?.optJSONArray("connections")?.length() ?: 0,
                 speedHistory = history,
+                upHistory = upHist,
                 connectedAt = connectedAt,
                 coreVersion = state.version,
                 coreLog = coreLog,
@@ -257,15 +264,15 @@ object KiteStore {
         val raw = input.trim()
         if (raw.isEmpty()) return@withContext "请输入订阅链接或配置内容"
         try {
-            val fetched = SourceLoader.load(raw)
-            val yaml = SubscriptionParser.toYaml(fetched)
+            val isUrl = raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)
+            val fetched = if (isUrl) SubscriptionFetcher.fetch(raw) else FetchedSubscription(raw)
+            val yaml = SubscriptionParser.toYaml(fetched.raw)
             val count = SubscriptionParser.nodeCount(yaml)
             if (count == 0) return@withContext "订阅里没有解析到代理节点"
-            val name = if (raw.startsWith("http", ignoreCase = true)) {
-                raw.substringAfter("://").substringBefore('/').take(40)
-            } else "手动导入"
-            val sourceUrl = if (raw.startsWith("http", ignoreCase = true)) raw else ""
-            val meta = SettingsStore.save(name, sourceUrl, yaml, count)
+            val host = raw.substringAfter("://").substringBefore('/').take(40)
+            val name = fetched.title?.take(60) ?: if (isUrl) host else "手动导入"
+            val sourceUrl = if (isUrl) raw else ""
+            val meta = SettingsStore.save(name, sourceUrl, yaml, count, fetched.info?.toJson())
             // 兼容旧版服务的兜底文件
             appCtx?.let { File(it.filesDir, "probe-source.yaml").writeText(yaml) }
             FileLogger.i("ui", "已导入订阅「${meta.name}」，${meta.nodeCount} 个节点")
@@ -278,26 +285,35 @@ object KiteStore {
         }
     }
 
-    suspend fun updateProfile(id: String): String? = withContext(Dispatchers.IO) {
-        val profile = SettingsStore.load(id) ?: return@withContext "订阅不存在"
+    suspend fun refreshProfile(id: String): ProfileUpdateResult = withContext(Dispatchers.IO) {
+        val profile = SettingsStore.load(id)
+            ?: return@withContext ProfileUpdateResult("订阅不存在", false)
         val url = profile.sourceUrl
-        if (url.isBlank()) return@withContext "手动导入的配置无法在线更新"
+        if (url.isBlank()) return@withContext ProfileUpdateResult("手动导入的配置无法在线更新", false)
         try {
-            val yaml = SubscriptionParser.toYaml(SourceLoader.load(url))
+            val fetched = SubscriptionFetcher.fetch(url)
+            val yaml = SubscriptionParser.toYaml(fetched.raw)
             val count = SubscriptionParser.nodeCount(yaml)
-            if (count == 0) return@withContext "远端订阅没有可用节点"
-            SettingsStore.updateContent(id, yaml, count)
-            if (SettingsStore.activeId() == id) {
+            if (count == 0) return@withContext ProfileUpdateResult("远端订阅没有可用节点", false)
+            val changed = SettingsStore.updateContent(id, yaml, count, fetched.info?.toJson())
+            if (changed && SettingsStore.activeId() == id) {
                 appCtx?.let { File(it.filesDir, "probe-source.yaml").writeText(yaml) }
             }
-            FileLogger.i("ui", "订阅「${profile.meta.name}」已更新：$count 个节点")
+            FileLogger.i("ui", "订阅「${profile.meta.name}」${if (changed) "已更新" else "无变化"}：$count 个节点")
             _ui.update { it.copy(profiles = SettingsStore.list()) }
-            null
+            ProfileUpdateResult(null, changed)
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             FileLogger.w("ui", "更新订阅失败：${t.message}")
-            t.message ?: "更新失败"
+            ProfileUpdateResult(t.message ?: "更新失败", false)
         }
+    }
+
+    suspend fun updateProfile(id: String): String? = refreshProfile(id).error
+
+    fun setProfileAutoUpdate(id: String, enabled: Boolean) = scope.launch {
+        SettingsStore.setProfileAutoUpdate(id, enabled)
+        _ui.update { it.copy(profiles = SettingsStore.list()) }
     }
 
     fun setActiveProfile(id: String) = scope.launch {

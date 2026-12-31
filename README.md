@@ -25,6 +25,7 @@
 - v1.0.4：修复 Android Keystore AES-GCM 导入订阅时的 `Caller-provided IV not permitted`（加密不传 IV、解密显式传 `GCMParameterSpec(128, iv)`），导入与「立即更新」均在模拟器复测通过。
 - v1.0.5：修复诊断导出在主线程访问控制面导致「控制面不可达 / 当前节点为空」的问题（导出移到 IO 线程），并避免切 Tab 取消协程时误报「更新订阅失败」。
 - v1.0.6（架构 §9 阶段 5）：DNS 设置（加密 DoH / 本地 UDP / 自定义 DNS + fake-ip 开关）、每日流量累计（首页显示今日上下行）、实时日志页（内核/运行日志切换、级别过滤、搜索、暂停滚动、脱敏复制与导出）、`ConfigBuilder` 单元测试（3 项全绿）与 CI 单测步骤。
+- v1.0.7（架构 §9 阶段 6 / 7）：按 FlClash Dashboard 风格重构界面（状态大卡 + 圆形开关与柔和光晕、28dp 连续圆角与四级 surface 分层、状态胶囊、延迟色标、双序列速率图、浮动底部导航、品牌色 SplashScreen）；订阅 `subscription-userinfo` 流量/到期展示、每个订阅独立自动更新开关、ZXing + CameraX 扫码与相册识别导入、口令加密 `.kitebak` 备份恢复（PBKDF2 20 万次 + AES-256-GCM）、开机自动连接开关（默认关闭）、Release R8 混淆与 `docs/HARMONYOS.md`。
 
 ## 构建
 
@@ -33,4 +34,4 @@
 ## 许可证与致谢
 
 GPL-3.0（因为链接了 GPL-3.0 的 mihomo）。详见 [LICENSE](LICENSE)。
-架构与交互参考 [ClashMetaForAndroid](https://github.com/MetaCubeX/ClashMetaForAndroid)、[FlClash](https://github.com/FlClash/FlClash)、[v2rayNG](https://github.com/2dust/v2rayNG)、[NekoBox](https://github.com/MatsuriDayo/NekoBoxForAndroid)，仅借鉴思路，不复制源码。
+架构与交互参考 [ClashMetaForAndroid](https://github.com/MetaCubeX/ClashMetaForAndroid)、[FlClash](https://github.com/concord-net/FlClash)、[v2rayNG](https://github.com/2dust/v2rayNG)、[NekoBox](https://github.com/MatsuriDayo/NekoBoxForAndroid)，仅借鉴思路，不复制源码。

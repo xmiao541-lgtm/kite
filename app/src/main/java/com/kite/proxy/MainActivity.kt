@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.NavigationBar
@@ -28,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kite.proxy.service.KeepAliveHelper
 import com.kite.proxy.service.VpnController
@@ -43,6 +46,7 @@ import com.kite.proxy.util.HuaweiCompat
 /** 单 Activity + Compose，底部 4 Tab（§7.1） */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         KiteStore.start(applicationContext)
         setContent {
@@ -105,16 +109,30 @@ private fun KiteAppContent(
     Scaffold(
         contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         bottomBar = {
-            Column {
-                HorizontalDivider()
-                NavigationBar(tonalElevation = 0.dp) {
-                    labels.forEachIndexed { index, label ->
-                        NavigationBarItem(
-                            selected = tab == index,
-                            onClick = { tab = index },
-                            icon = { TabIcon(index, tab == index) },
-                            label = { Text(label) },
-                        )
+            androidx.compose.foundation.layout.Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                androidx.compose.material3.Surface(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    tonalElevation = 3.dp,
+                    shadowElevation = 8.dp,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                ) {
+                    NavigationBar(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    ) {
+                        labels.forEachIndexed { index, label ->
+                            NavigationBarItem(
+                                selected = tab == index,
+                                onClick = { tab = index },
+                                icon = { TabIcon(index, tab == index) },
+                                label = { Text(label) },
+                            )
+                        }
                     }
                 }
             }

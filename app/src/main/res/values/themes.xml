@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Kite" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/background_light</item>
+        <item name="android:windowBackground">@color/kite_bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+    <!-- SplashScreen API：品牌色背景，避免深色模式启动白闪（§7.3） -->
+    <style name="Theme.Kite.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/kite_brand</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.Kite</item>
     </style>
 </resources>

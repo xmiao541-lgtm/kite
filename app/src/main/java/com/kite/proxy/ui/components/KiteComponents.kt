@@ -1,5 +1,6 @@
 package com.kite.proxy.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,14 +18,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -35,17 +40,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kite.proxy.ui.theme.KiteColors
 
+/** FlClash 风格分层卡片：28dp 连续圆角 + 柔和阴影 + 细描边 */
 @Composable
 fun KiteCard(
     modifier: Modifier = Modifier,
+    accent: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val shape = RoundedCornerShape(KiteColors.CardCorner)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+            .border(
+                width = if (accent) 1.5.dp else 1.dp,
+                color = if (accent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline,
+                shape = shape,
+            )
             .padding(16.dp),
         content = content,
     )
@@ -63,21 +75,127 @@ fun SectionTitle(text: String, trailing: @Composable (() -> Unit)? = null) {
     }
 }
 
+/** FlClash 风格状态胶囊（DashboardChip）：ok / warn / idle */
+@Composable
+fun StatusChip(
+    label: String,
+    tone: ChipTone = ChipTone.IDLE,
+    dot: Boolean = false,
+) {
+    val (fg, bg) = when (tone) {
+        ChipTone.OK -> KiteColors.Success to MaterialTheme.colorScheme.secondaryContainer
+        ChipTone.WARN -> KiteColors.Warning to MaterialTheme.colorScheme.tertiaryContainer
+        ChipTone.ERROR -> KiteColors.Error to MaterialTheme.colorScheme.errorContainer
+        ChipTone.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.surfaceVariant
+    }
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (dot) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(fg))
+        }
+        Text(label, color = fg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+enum class ChipTone { OK, WARN, ERROR, IDLE }
+
+/**
+ * 延迟色标（对齐 FlClash lib/ui/delay_color.dart）：
+ * null → 灰色「—」；<0 → error；<600 → success；>=600 → warning。
+ */
 @Composable
 fun DelayBadge(delay: Int?) {
-    val (text, color) = when {
-        delay == null || delay <= 0 -> "—" to KiteColors.Muted
-        delay < 100 -> "${delay} ms" to KiteColors.Success
-        delay < 300 -> "${delay} ms" to KiteColors.Warning
-        else -> "${delay} ms" to KiteColors.Error
+    val (text, fg, bg) = when {
+        delay == null -> Triple("—", KiteColors.Muted, Color.Transparent)
+        delay < 0 -> Triple("超时", KiteColors.Error, MaterialTheme.colorScheme.errorContainer)
+        delay < 600 -> Triple("$delay ms", KiteColors.Success, MaterialTheme.colorScheme.secondaryContainer)
+        else -> Triple("$delay ms", KiteColors.Warning, MaterialTheme.colorScheme.tertiaryContainer)
     }
     Text(
         text = text,
-        color = color,
+        color = fg,
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
+        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
         maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
     )
+}
+
+@Composable
+fun KiteButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    secondary: Boolean = false,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(46.dp),
+        shape = RoundedCornerShape(KiteColors.ControlCorner),
+        colors = if (secondary) {
+            ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            )
+        } else {
+            ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            )
+        },
+    ) { Text(text, style = MaterialTheme.typography.labelLarge) }
+}
+
+/** 统一分段控件（模式、DNS、TUN 栈、主题、分应用） */
+@Composable
+fun SegmentedBar(
+    items: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(KiteColors.ControlCorner))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(4.dp),
+    ) {
+        items.forEach { (value, label) ->
+            val active = value == selected
+            val bg by animateFloatAsState(if (active) 1f else 0f, label = "seg")
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (bg > 0.5f) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .clickable(enabled = enabled) { onSelect(value) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -91,7 +209,7 @@ fun SettingSwitch(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -120,7 +238,7 @@ fun SettingRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -144,47 +262,65 @@ fun SettingRow(
     }
 }
 
-/** 60 秒滚动速率折线（§7.2） */
+/**
+ * FlClash 风格双序列速率图：下载主色（带渐变填充）、上传次级色（半透明主色），
+ * 单调折线与柔和网格线。
+ */
 @Composable
-fun SpeedChart(values: List<Int>, modifier: Modifier = Modifier) {
-    val lineColor = MaterialTheme.colorScheme.primary
-    val fillColor = lineColor.copy(alpha = 0.16f)
-    Canvas(modifier = modifier
-        .fillMaxWidth()
-        .height(64.dp)
-        .clip(RoundedCornerShape(10.dp))
-        .background(MaterialTheme.colorScheme.surfaceVariant)) {
+fun SpeedChart(
+    downHistory: List<Int>,
+    upHistory: List<Int> = emptyList(),
+    modifier: Modifier = Modifier,
+) {
+    val downColor = MaterialTheme.colorScheme.primary
+    val upColor = downColor.copy(alpha = 0.45f)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(84.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+    ) {
         val w = size.width
         val h = size.height
-        val maxV = (values.maxOrNull() ?: 0).coerceAtLeast(1024)
-        val pts = values.takeLast(60)
-        if (pts.size >= 2) {
-            val step = w / 59f
-            val path = Path()
-            val area = Path()
-            pts.forEachIndexed { i, v ->
-                val x = i * (w / (pts.size - 1).coerceAtLeast(1).toFloat())
-                val y = h - (v.toFloat() / maxV) * (h - 8f) - 4f
-                if (i == 0) {
-                    path.moveTo(x, y)
-                    area.moveTo(x, h)
-                    area.lineTo(x, y)
-                } else {
-                    path.lineTo(x, y)
-                    area.lineTo(x, y)
+        for (i in 1..3) {
+            val y = h * i / 4f
+            drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+        }
+        val down = downHistory.takeLast(60)
+        val up = upHistory.takeLast(60)
+        val maxV = (down.maxOrNull() ?: 0).coerceAtLeast(
+            (up.maxOrNull() ?: 0)
+        ).coerceAtLeast(8 * 1024).toFloat()
+        fun pathOf(values: List<Int>): Path {
+            val p = Path()
+            if (values.size >= 2) {
+                val step = w / (values.size - 1).coerceAtLeast(1)
+                values.forEachIndexed { i, v ->
+                    val x = i * step
+                    val y = h - (v.toFloat() / maxV) * (h - 12f) - 6f
+                    if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
                 }
             }
-            area.lineTo(w, h)
-            area.close()
-            drawPath(area, fillColor)
-            drawPath(path, lineColor, style = Stroke(width = 2f, cap = StrokeCap.Round))
-        } else {
-            drawLine(
-                color = lineColor.copy(alpha = 0.3f),
-                start = Offset(0f, h / 2),
-                end = Offset(w, h / 2),
-                strokeWidth = 1f,
-            )
+            return p
+        }
+        if (down.size >= 2) {
+            val p = pathOf(down)
+            val area = Path().apply {
+                addPath(p)
+                lineTo(w, h)
+                lineTo(0f, h)
+                close()
+            }
+            drawPath(area, Brush.verticalGradient(listOf(downColor.copy(alpha = 0.26f), downColor.copy(alpha = 0f))))
+            drawPath(p, downColor, style = Stroke(width = 2.4f, cap = StrokeCap.Round))
+        }
+        if (up.size >= 2) {
+            drawPath(pathOf(up), upColor, style = Stroke(width = 2f, cap = StrokeCap.Round))
+        }
+        if (down.size < 2 && up.size < 2) {
+            drawLine(gridColor, Offset(0f, h / 2), Offset(w, h / 2), strokeWidth = 1f)
         }
     }
 }
@@ -195,7 +331,7 @@ fun TabIcon(tab: Int, active: Boolean) {
     val color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(Modifier.size(24.dp)) {
         when (tab) {
-            0 -> { // 首页：电源圆环
+            0 -> {
                 drawCircle(color = color, radius = size.minDimension * 0.36f, style = Stroke(2.2f))
                 drawLine(
                     color = color,
@@ -205,7 +341,7 @@ fun TabIcon(tab: Int, active: Boolean) {
                     cap = StrokeCap.Round,
                 )
             }
-            1 -> { // 节点：三条横线 + 圆点
+            1 -> {
                 for (i in 0..2) {
                     val y = size.height * (0.25f + i * 0.25f)
                     drawCircle(color = color, radius = 2.4f, center = Offset(size.width * 0.18f, y))
@@ -218,7 +354,7 @@ fun TabIcon(tab: Int, active: Boolean) {
                     )
                 }
             }
-            2 -> { // 订阅：堆叠卡片
+            2 -> {
                 drawRoundRect(
                     color = color,
                     topLeft = Offset(size.width * 0.18f, size.height * 0.30f),
@@ -234,7 +370,7 @@ fun TabIcon(tab: Int, active: Boolean) {
                     cap = StrokeCap.Round,
                 )
             }
-            else -> { // 设置：滑块
+            else -> {
                 for (i in 0..1) {
                     val y = size.height * (0.34f + i * 0.32f)
                     drawLine(
