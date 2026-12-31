@@ -181,10 +181,11 @@ class KiteVpnService : VpnService() {
         if (ipv6) {
             builder.addAddress("fdfe:dcba:9876::1", 126).addRoute("::", 0)
         }
+        // 与 FlClash / ClashMetaForAndroid 一致：本 App 不排除出 VPN，
+        // 内核出站 socket 由 dialer.DefaultSocketHook → VpnService.protect(fd) 标记绕过 TUN。
         when (SettingsStore.appProxyMode) {
             "allow" -> {
-                // 本 App 不在白名单里 = 本 App 的 socket 天然绕过 VPN，内核出站不回环
-                SettingsStore.allowedApps.filter { it != packageName }.forEach {
+                (SettingsStore.allowedApps + packageName).forEach {
                     runCatching { builder.addAllowedApplication(it) }
                 }
             }
@@ -192,12 +193,8 @@ class KiteVpnService : VpnService() {
                 (SettingsStore.deniedApps - packageName).forEach {
                     runCatching { builder.addDisallowedApplication(it) }
                 }
-                runCatching { builder.addDisallowedApplication(packageName) }
             }
-            else -> {
-                // 本 App 绕过 VPN：内核连代理服务器的 socket 不回环，省掉 protect 回调
-                builder.addDisallowedApplication(packageName)
-            }
+            else -> Unit
         }
 
         val newPfd = builder.establish() ?: error("VPN 授权被拒绝，或已有其他 VPN 正在运行")
@@ -220,9 +217,13 @@ class KiteVpnService : VpnService() {
         SettingsStore.lastConnected = true
 
         // 3. 启动内核（JNI 阻塞调用，直到 ApplyConfig 完成）
-        MihomoEngine.start(home.absolutePath, runtime.configPath)
+        // protect 回调必须在本 App 的 socket 进入内核前注册：dialer.DefaultSocketHook 会在
+        // 内核每次 Dial / ListenPacket 时调用，把 fd 交给 VpnService.protect 绕过 TUN。
+        MihomoEngine.start(home.absolutePath, runtime.configPath, MihomoEngine.Protector { fd ->
+            protect(fd)
+        })
         kernelStarted = true
-        FileLogger.i("vpn", "mihomo 已启动，开始探测 /version（最多 10 秒）")
+        FileLogger.i("vpn", "mihomo 已启动（${MihomoEngine.protectStats()}），开始探测 /version（最多 10 秒）")
 
         // 4. 等控制面就绪（最多 10 秒）
         val api = ClashApiClient(runtime.port, runtime.secret)
@@ -277,6 +278,7 @@ class KiteVpnService : VpnService() {
             if (d != null) FileLogger.i("diag", "Google 出口自检：可达 ${d}ms")
             else FileLogger.w("diag", "Google 出口自检：失败 $err")
 
+            FileLogger.i("diag", "内核 ${MihomoEngine.protectStats()}")
             val conns = api.connections() ?: return
             val arr = conns.optJSONArray("connections")
             FileLogger.i("diag", "连接表：活跃 ${arr?.length() ?: 0} 条")
