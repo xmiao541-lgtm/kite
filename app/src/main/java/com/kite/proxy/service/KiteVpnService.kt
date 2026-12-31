@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import com.kite.proxy.MainActivity
 import com.kite.proxy.R
+import com.kite.proxy.core.AssetPrefetcher
 import com.kite.proxy.core.ClashApiClient
 import com.kite.proxy.core.ConfigBuilder
 import com.kite.proxy.core.MihomoEngine
@@ -48,9 +49,12 @@ class KiteVpnService : VpnService() {
         private const val CHANNEL_ID = "kite_vpn"
         private const val NOTIF_ID = 1001
         private const val TUN_MTU = 9000
-        private const val TUN_ADDR = "172.19.0.1"
-        // 参照 FlClash：TUN 网段内取 +1 地址作为系统 DNS，并单独加 /32 路由
-        private const val TUN_DNS = "172.19.0.2"
+        // mihomo v1.19.32 的 config.parseTun 强制从 dns.fake-ip-range 派生 TUN IPv4：
+        // netip.PrefixFrom(fakeIPRange.Addr(), 30) = 198.18.0.1/30，并忽略 tun.inet4-address。
+        // 因此 Android VpnService 必须用同一地址，否则内核 bind 198.18.0.1:0 失败、TUN 栈起不来。
+        // 与 FlClash TunAddresses.kt 的默认 (198.18.0.1/30, DNS 198.18.0.2) 完全一致。
+        private const val TUN_ADDR = "198.18.0.1"
+        private const val TUN_DNS = "198.18.0.2"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -167,6 +171,11 @@ class KiteVpnService : VpnService() {
         }
         val ipv6 = SettingsStore.ipv6
         val stack = SettingsStore.tunStack
+        val home = File(filesDir, "mihomo").apply { mkdirs() }
+
+        // 0.5 先预取 Geo 数据：此时 TUN 还没建立，本 App 走物理网卡，DNS 正常。
+        // 一旦 TUN 建立、而内核尚未启动，任何本 App 的域名解析都会指向 172.19.0.2 且超时。
+        AssetPrefetcher.prepareGeo(home)
 
         // 1. 建立 TUN（授权已在 Activity 里通过 VpnService.prepare() 完成）
         val builder = Builder()
@@ -203,7 +212,6 @@ class KiteVpnService : VpnService() {
         FileLogger.i("vpn", "TUN 已建立，fd=$fd, ipv6=$ipv6, stack=$stack")
 
         // 2. 生成运行时配置（只取订阅里的节点，其余由 Kite 自控生成）
-        val home = File(filesDir, "mihomo").apply { mkdirs() }
         val runtime = ConfigBuilder.build(
             sourceYaml = source,
             fd = fd,
@@ -260,16 +268,17 @@ class KiteVpnService : VpnService() {
                 "出口组 PROXY → ${main?.optString("now").orEmpty()}，" +
                     "AUTO → ${auto?.optString("now").orEmpty()}"
             )
+            val probeUrl = SettingsStore.testUrl.ifBlank { "https://www.gstatic.com/generate_204" }
             var (d, err) = api.delay(
                 "AUTO",
-                testUrl = "https://www.google.com/generate_204",
+                testUrl = probeUrl,
                 timeoutMs = 8000,
             )
             if (d == null) {
                 delay(3000)
                 val retry = api.delay(
                     "AUTO",
-                    testUrl = "https://www.google.com/generate_204",
+                    testUrl = probeUrl,
                     timeoutMs = 8000,
                 )
                 d = retry.first

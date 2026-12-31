@@ -60,7 +60,12 @@ jobs:
           # 新版 gomobile 要求 x/mobile 出现在当前模块依赖图里，用 tool 指令固定下来
           go get -tool golang.org/x/mobile/cmd/gobind@latest
           go mod tidy
-          gomobile bind -v -target=android/arm64 -androidapi 29 \
+          # -tags cmfa 让 mihomo 的 listener/sing_tun 走 server_notandroid.go 的空 buildAndroidRules，
+          # 避免普通 App 读取 /data/system/packages.xml 被拒（Permission denied）导致 TUN listener 启动失败。
+          # with_gvisor 是 tun.stack=mixed/gvisor 必需的编译标签，缺了会报
+          # "gVisor is not included in this build, rebuild with -tags with_gvisor"。
+          # dialer.DefaultSocketHook 仍由 kitecore 注入 VpnService.protect。
+          gomobile bind -v -tags "cmfa with_gvisor" -target=android/arm64 -androidapi 29 \
             -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" \
             -o ../../app/libs/libclash.aar .
           ls -lh ../../app/libs/libclash.aar

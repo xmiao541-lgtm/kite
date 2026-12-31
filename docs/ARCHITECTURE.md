@@ -48,7 +48,7 @@
 | **VpnService** | Android 给 App 的一个系统服务基类。继承它并调用 `Builder.establish()`，系统会创建一个虚拟网卡（TUN），所有 App 的流量会被"塞"进这块网卡；你的 App 从网卡读出 IP 包，转发给代理服务器，再把回包写回去。不需要 root，但首次会弹系统"VPN 连接请求"授权框。 |
 | **TUN 与 fd** | TUN 是系统给的虚拟网卡，`establish()` 返回一个 `ParcelFileDescriptor`，里面的 `fd`（文件描述符，一个整数）就是读写这块网卡的"句柄"。内核要接管流量，只需要这个整数。 |
 | **fd 注入** | 我们的内核（mihomo）跑在 App 同一个进程里（JNI），所以 Kotlin 拿到的 fd 对内核同样有效。做法：把 fd 写进内核配置 `tun.file-descriptor: <fd>`，内核启动时直接用这块网卡，不再自己创建。 |
-| **回环与 protect** | 内核连代理服务器时也要发数据包；如果这条连接又被自己的 TUN 抓回来，就死循环了。标准解法是 `VpnService.protect(fd)`。我们用一个更简单的等价办法：`Builder.addDisallowedApplication(自己的包名)`，让本 App 的所有 socket 都绕过 VPN——内核的出站连接天然不回环，代价是 App 自己拉订阅/测速不走代理（正好，更省事）。 |
+| **回环与 protect** | 内核连代理服务器时也要发数据包；如果这条连接又被自己的 TUN 抓回来，就死循环了。标准解法是 `VpnService.protect(fd)`：Go 侧通过 mihomo 的 `dialer.DefaultSocketHook` 拿到 `syscall.RawConn` 的 fd，回调 Kotlin 的 `protect(fd)` 让内核出站 socket 绕过 TUN；本 App **不**调用 `addDisallowedApplication`。模拟器实测证明 `addDisallowedApplication` 无法替代 protect，且会让启动前 Geo 预取在 TUN 建立后 DNS 超时（预取必须挪到 `establish()` 之前）。 |
 | **fake-ip** | 内核内置 DNS 收到 `example.com` 的查询后，不返回真实 IP，而是返回一个假 IP（`198.18.x.x`），并记下"这个假 IP 对应哪个域名"。App 连假 IP → 流量进 TUN → 内核反查出域名 → 按域名匹配规则 → 走代理或直连。好处：规则能按域名生效，且 DNS 查询被内核统一接管，不会泄漏给运营商。 |
 | **gomobile** | Go 官方工具，把 Go 代码编译成 Android 的 `.aar`（含 `libclash.so` + Java 类）。Kotlin 里像调普通 Java 类一样调 Go 函数，比手写 JNI 省事。 |
 
@@ -87,7 +87,7 @@
 
 **值得借鉴**：
 1. `VpnService` 只管"建网卡 + 生命周期"，内核只管"转发"，中间只有 `startTun(fd)` 一个接口。
-2. TUN 参数经过验证的一套默认值：网关 `172.19.0.1/30`、DNS `172.19.0.2`、MTU 9000、栈 `mixed`。
+2. TUN 参数（v1.0.3 模拟器实测校准）：网关 `198.18.0.1/30`、DNS `198.18.0.2`、MTU 9000、栈 `mixed`；内核必须用 `-tags "cmfa with_gvisor"` 编译。
 3. 服务状态放独立存储，进程被杀后重建能恢复"上次是否在连接"。
 4. 配置覆写（Override）机制：用户配置 + 覆写片段合并后再交给内核。
 5. 通知栏、快捷开关（TileService）、定时更新订阅（WorkManager）都做得很完整。
@@ -391,7 +391,7 @@ func SetLogLevel(level string) { log.SetLevel(log.LevelFromString(level)) }
 ```
 
 - **fd 注入**：不经过 Go 代码，直接写在 YAML 的 `tun.file-descriptor: <fd>`（mihomo 主仓库支持，FlClash/CMFA 同款用法）。所以 Kotlin 侧顺序是：`establish()` → 拿 fd → `ConfigBuilder.build(fd)` → `MihomoEngine.start()`。
-- **protect**：用 `Builder.addDisallowedApplication(包名)` 让本 App 绕过 VPN，内核出站不回环，Go 侧无需 protect 回调。若以后要"App 自身流量也走代理"，再加 `SetProtector` 接口（gomobile 支持导出 interface）。
+- **protect**：Go 侧设置 `dialer.DefaultSocketHook`，每个内核出站 socket 在 `conn.Control` 中取 fd 并调用 gomobile 导出的 `SocketProtector.Protect(fd)` → `VpnService.protect(fd)`；Kotlin 侧不排除本 App。
 - **就绪探测**：`start()` 返回后轮询 `GET /version`（200ms 间隔，最多 5s）；失败则读内核日志 + 文件日志，回滚上次可用配置。
 - **日志**：Go 侧 `log.SetLogger` 把内核日志写到 `files/logs/core.log`（按天切分，最多 3 天），同时 `/logs` WS 供 UI 实时看。
 - **降级路线**：若阶段 0 发现 gomobile 编不过（例如 mihomo 的 `//go:linkname` 或 CGO 依赖冲突），立刻切方案 B（c-shared + 约 150 行 JNI），接口保持不变（`MihomoEngine` 内部换实现），上层零改动。
@@ -420,12 +420,13 @@ gomobile bind -v \
 val builder = Builder()
     .setSession("Kite")
     .setMtu(9000)
-    .addAddress("172.19.0.1", 30)            // 虚拟网关
+    .addAddress("198.18.0.1", 30)            // mihomo 强制从 fake-ip-range 派生此地址
     .addRoute("0.0.0.0", 0)                  // 接管全部 IPv4
-    .addDnsServer("172.19.0.2")              // 指向内核 DNS（dns-hijack 接管）
+    .addRoute("198.18.0.2", 32)              // 虚拟 DNS 的 /32 路由
+    .addDnsServer("198.18.0.2")              // 指向内核 DNS（dns-hijack 接管）
     .setBlocking(false)
     .setMetered(false)                       // API 29+：不声明为计费网络
-    .addDisallowedApplication(packageName)   // 本 App 绕过 VPN → 内核不回环
+    // 不调用 addDisallowedApplication：出站回环由 dialer.DefaultSocketHook → protect(fd) 解决
 if (settings.ipv6) {
     builder.addAddress("fdfe:dcba:9876::1", 126).addRoute("::", 0)
 }
@@ -478,7 +479,7 @@ tun:
   dns-hijack: ["any:53", "tcp://any:53"]
   file-descriptor: <fd>
   mtu: 9000
-  inet4-address: ["172.19.0.1/30"]
+  inet4-address: ["198.18.0.1/30"]  # mihomo v1.19.32 实际会忽略并强制从 fake-ip-range 派生
   inet6-address: ["fdfe:dcba:9876::1/126"]   # 仅 ipv6 开启时
 dns:
   enable: true

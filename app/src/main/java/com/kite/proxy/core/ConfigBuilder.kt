@@ -120,9 +120,10 @@ object ConfigBuilder {
         val nodeNames = nodes.map { it["name"] as String }
         FileLogger.i("cfg", "从订阅提取 ${nodes.size} 个节点（跳过 $skipped 条非代理项）")
 
-        // ---------- 2. 预取 Geo 数据（仅用于国内直连分流，缺了自动降级为全局代理） ----------
+        // ---------- 2. 读取 Geo 数据（预取必须在 TUN 建立之前完成，见 KiteVpnService.connect） ----------
+        // 本 App 不再被 addDisallowedApplication 排除，TUN 建立后内核启动前的网络请求会
+        // 因 DNS 指向尚未就绪的 TUN 而失败，所以 Geo 下载绝不能放在这里。
         val dir = File(homeDir).apply { mkdirs() }
-        AssetPrefetcher.prepareGeo(dir)
         val hasGeoSite = File(dir, "GeoSite.dat").length() > 100_000
         val hasGeoIp = File(dir, "geoip.metadb").length() > 100_000
         FileLogger.i("cfg", "Geo 数据：GeoSite=$hasGeoSite, GeoIP=$hasGeoIp")
@@ -156,16 +157,22 @@ object ConfigBuilder {
             "dns-hijack" to listOf("any:53", "tcp://any:53"),
             "file-descriptor" to fd,
             "mtu" to 9000,
-            "inet4-address" to listOf("172.19.0.1/30"),
+            // mihomo v1.19.32 会忽略此项并从 fake-ip-range 强制派生 198.18.0.1/30，
+            // 这里显式写一致的值，避免与 VpnService 地址产生歧义。
+            "inet4-address" to listOf("198.18.0.1/30"),
         )
         if (ipv6) tun["inet6-address"] = listOf("fdfe:dcba:9876::1/126")
 
-        // 默认规则（国内直连）；Geo 数据缺失时降级为全局代理，保证国外站点可用
+        // 默认规则（国内直连）；Geo 数据缺失时降级为全局代理，保证国外站点可用。
+        //
+        // 注意：fake-ip 模式下绝不能放 GEOIP,cn,DIRECT。
+        // GeoIP 规则会强制解析域名真实 IP，而国内 DoH 常把 www.gstatic.com / dl.google.com
+        // 解析到国内 CDN IP（GeoIP=cn），导致 Google 域名命中 GEOIP,cn 被直连、无法访问。
+        // 国内直连只按 GEOSITE,cn 判断域名；其余一律走 MATCH,PROXY。
         val rules = mutableListOf<String>()
         if (hasGeoIp) rules.add("GEOIP,private,DIRECT,no-resolve")
         if (hasGeoSite) rules.add("GEOSITE,private,DIRECT")
         if (hasGeoSite) rules.add("GEOSITE,cn,DIRECT")
-        if (hasGeoIp) rules.add("GEOIP,cn,DIRECT")
         rules.add("MATCH,$GROUP_MAIN")
 
         val config = linkedMapOf<String, Any?>(

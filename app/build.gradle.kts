@@ -12,11 +12,16 @@ android {
         applicationId = "com.kite.proxy"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20
-        versionName = "1.0.1"
-        // 优先 arm64（华为 P70 Pro 等现代设备）；需要模拟器时再加 x86_64
+        versionCode = 21
+        versionName = "1.0.2"
+        // 正式包只带 arm64（华为 P70 Pro 等现代设备）；
+        // 本地模拟器回归测试时设 KITE_X86_ONLY=1 编 x86_64 测试包，不改变正式产物。
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += if (System.getenv("KITE_X86_ONLY") == "1") {
+                listOf("x86_64")
+            } else {
+                listOf("arm64-v8a")
+            }
         }
     }
 
