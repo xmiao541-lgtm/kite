@@ -6,11 +6,13 @@ import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -48,6 +51,7 @@ import com.kite.proxy.ui.profiles.ProfilesScreen
 import com.kite.proxy.ui.settings.SettingsScreen
 import com.kite.proxy.ui.theme.KiteTheme
 import com.kite.proxy.util.HuaweiCompat
+import kotlinx.coroutines.launch
 
 /** 单 Activity + Compose，底部 4 Tab（§7.1） */
 class MainActivity : ComponentActivity() {
@@ -57,6 +61,17 @@ class MainActivity : ComponentActivity() {
         KiteStore.start(applicationContext)
         setContent {
             val uiState by KiteStore.ui.collectAsStateWithLifecycle()
+            val dark = uiState.theme == "dark" ||
+                (uiState.theme == "system" && isSystemInDarkTheme())
+            LaunchedEffect(dark) {
+                val bar = android.graphics.Color.parseColor(if (dark) "#0F1013" else "#F0F1F5")
+                window.statusBarColor = bar
+                window.navigationBarColor = bar
+                androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
             KiteTheme(theme = uiState.theme) {
                 KiteAppContent(
                     onConnect = { connectWithPermission() },
@@ -92,8 +107,22 @@ private fun KiteAppContent(
     onDisconnect: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val labels = listOf("首页", "节点", "订阅", "设置")
+
+    val exportDiagnostics: () -> Unit = {
+        scope.launch {
+            val (brief, full) = KiteStore.exportDiagnostics(context)
+            val clip = context.getSystemService(android.content.ClipboardManager::class.java)
+            clip?.setPrimaryClip(android.content.ClipData.newPlainText("kite-log", brief))
+            android.widget.Toast.makeText(
+                context,
+                "脱敏诊断已复制，完整文件：$full",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -148,47 +177,53 @@ private fun KiteAppContent(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
+        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background,
         bottomBar = {
-            androidx.compose.foundation.layout.Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            // FlClash 风格：通栏扁平底栏（Card 色调），不使用悬浮胶囊与描边
+            NavigationBar(
+                containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
             ) {
-                androidx.compose.material3.Surface(
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                    tonalElevation = 3.dp,
-                    shadowElevation = 8.dp,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.surface,
-                ) {
-                    NavigationBar(
-                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                        tonalElevation = 0.dp,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    ) {
-                        labels.forEachIndexed { index, label ->
-                            NavigationBarItem(
-                                selected = tab == index,
-                                onClick = { tab = index },
-                                icon = { TabIcon(index, tab == index) },
-                                label = { Text(label) },
+                labels.forEachIndexed { index, label ->
+                    NavigationBarItem(
+                        selected = tab == index,
+                        onClick = { tab = index },
+                        icon = { TabIcon(index, tab == index) },
+                        label = {
+                            Text(
+                                label,
+                                style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
                             )
-                        }
-                    }
+                        },
+                        colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                            selectedIconColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedTextColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                            indicatorColor = androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer,
+                            unselectedIconColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                    )
                 }
             }
         },
     ) { padding ->
-        when (tab) {
-            0 -> HomeScreen(
-                onConnect = onConnect,
-                onDisconnect = onDisconnect,
-                onOpenNodes = { tab = 1 },
-                onOpenSettings = { tab = 3 },
-                keepAliveHint = keepAliveHint,
-            )
-            1 -> NodesScreen()
-            2 -> ProfilesScreen()
-            else -> SettingsScreen()
+        androidx.compose.foundation.layout.Box(
+            Modifier.padding(bottom = padding.calculateBottomPadding()),
+        ) {
+            when (tab) {
+                0 -> HomeScreen(
+                    onConnect = onConnect,
+                    onDisconnect = onDisconnect,
+                    onOpenNodes = { tab = 1 },
+                    onOpenSettings = { tab = 3 },
+                    onOpenKeepAlive = { KeepAliveHelper.requestIgnoreBattery(context) },
+                    onExportDiagnostics = exportDiagnostics,
+                    keepAliveHint = keepAliveHint,
+                )
+                1 -> NodesScreen()
+                2 -> ProfilesScreen()
+                else -> SettingsScreen()
+            }
         }
     }
 }

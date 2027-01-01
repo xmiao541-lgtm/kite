@@ -11,12 +11,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,10 +34,14 @@ import com.kite.proxy.data.prefs.ProfileMeta
 import com.kite.proxy.data.prefs.SettingsStore
 import com.kite.proxy.parser.SubscriptionInfo
 import com.kite.proxy.ui.KiteStore
+import com.kite.proxy.ui.components.CollapsibleCard
+import com.kite.proxy.ui.components.KiteButton
 import com.kite.proxy.ui.components.KiteCard
+import com.kite.proxy.ui.components.KiteEmptyState
 import com.kite.proxy.ui.components.SectionTitle
 import com.kite.proxy.ui.components.SettingSwitch
 import com.kite.proxy.ui.components.StatusDot
+import com.kite.proxy.ui.theme.KiteIcons
 import com.kite.proxy.util.Formatters
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -50,6 +56,7 @@ fun ProfilesScreen() {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<ProfileMeta?>(null) }
 
     if (showScanner) {
         QrScanScreen(
@@ -69,41 +76,64 @@ fun ProfilesScreen() {
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        SectionTitle("添加订阅")
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = input,
-            onValueChange = { input = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("订阅链接 / Clash YAML / 节点 URI") },
-            placeholder = { Text("https://example.com/sub 或 proxies: ...") },
-            minLines = 3,
-            maxLines = 6,
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = {
-                    scope.launch {
-                        busy = true
-                        error = KiteStore.importSource(input)
-                        if (error == null) input = ""
-                        busy = false
-                    }
-                },
-                enabled = !busy && input.isNotBlank(),
-                modifier = Modifier.weight(1.6f),
-            ) {
-                Text(if (busy) "导入中…" else "导入并设为当前")
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("订阅", style = MaterialTheme.typography.headlineMedium)
+            if (state.profiles.isNotEmpty()) {
+                Text(
+                    "${state.profiles.size} 个订阅",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            OutlinedButton(
-                onClick = { showScanner = true },
-                modifier = Modifier.weight(1f),
-            ) { Text("扫码导入") }
         }
-        error?.let {
-            Spacer(Modifier.height(6.dp))
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(12.dp))
+        CollapsibleCard(
+            title = "添加订阅",
+            summary = "链接 / YAML / 扫码",
+            defaultExpanded = state.profiles.isEmpty(),
+            icon = KiteIcons.Subscription,
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("订阅链接 / Clash YAML / 节点 URI") },
+                placeholder = { Text("https://example.com/sub 或 proxies: ...") },
+                minLines = 3,
+                maxLines = 6,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KiteButton(
+                    text = if (busy) "导入中…" else "导入并设为当前",
+                    icon = KiteIcons.Download,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            error = KiteStore.importSource(input)
+                            if (error == null) input = ""
+                            busy = false
+                        }
+                    },
+                    enabled = !busy && input.isNotBlank(),
+                    modifier = Modifier.weight(1.6f),
+                )
+                KiteButton(
+                    text = "扫码导入",
+                    icon = KiteIcons.Search,
+                    onClick = { showScanner = true },
+                    modifier = Modifier.weight(1f),
+                    secondary = true,
+                )
+            }
+            error?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
         }
 
         Spacer(Modifier.height(16.dp))
@@ -111,15 +141,11 @@ fun ProfilesScreen() {
         Spacer(Modifier.height(8.dp))
 
         if (state.profiles.isEmpty()) {
-            KiteCard {
-                Text("还没有订阅", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "粘贴机场订阅链接、扫码或导入 Clash 配置，Kite 只提取节点，DNS、TUN 与分流规则由客户端自控生成。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            KiteEmptyState(
+                title = "还没有订阅",
+                icon = KiteIcons.Subscription,
+                body = "在上方粘贴机场订阅链接、扫码或导入 Clash 配置。Kite 只提取节点，DNS、TUN 与分流规则由客户端自控生成。",
+            )
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(state.profiles, key = { it.id }) { profile ->
@@ -134,7 +160,7 @@ fun ProfilesScreen() {
                                 busy = false
                             }
                         },
-                        onDelete = { KiteStore.deleteProfile(profile.id) },
+                        onDelete = { pendingDelete = profile },
                         onToggleAutoUpdate = { on ->
                             KiteStore.setProfileAutoUpdate(profile.id, on)
                         },
@@ -142,6 +168,23 @@ fun ProfilesScreen() {
                 }
             }
         }
+    }
+
+    pendingDelete?.let { meta ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除订阅") },
+            text = { Text("确定删除「${meta.name}」吗？该订阅的节点与配置将从本机移除。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    KiteStore.deleteProfile(meta.id)
+                    pendingDelete = null
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            },
+        )
     }
 }
 
@@ -157,7 +200,7 @@ private fun ProfileCard(
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
     val dayFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA) }
     val info = SubscriptionInfo.fromJson(meta.userInfo)
-    KiteCard {
+    KiteCard(accent = active) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             StatusDot(active)
             Spacer(Modifier.width(8.dp))
@@ -181,9 +224,18 @@ private fun ProfileCard(
         if (info != null) {
             Spacer(Modifier.height(8.dp))
             if (info.total > 0) {
+                val barColor = if (info.expired || info.usagePercent >= 0.9f) {
+                    MaterialTheme.colorScheme.error
+                } else if (info.usagePercent >= 0.7f) {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
                 LinearProgressIndicator(
                     progress = { info.usagePercent },
-                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(2.dp)),
+                    color = barColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
                 Spacer(Modifier.height(4.dp))
             }

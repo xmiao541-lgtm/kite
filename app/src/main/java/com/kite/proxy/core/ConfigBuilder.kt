@@ -5,6 +5,8 @@ import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
 
@@ -20,7 +22,9 @@ import java.security.SecureRandom
  * 现在订阅只作为「节点清单」使用：
  *   - DNS 由 Kite 配成 fake-ip + 国内加密 DNS，域名解析永不污染
  *   - 规则只有国内直连 + MATCH,PROXY，国外流量一律走代理
- *   - 分组只有 AUTO（自动挑最快活节点）和 PROXY（可手动选节点）
+ *   - 分组：优先保留订阅作者写好的 proxy-groups（如「节点选择 / 自动选择 / 香港 / 日本」），
+ *     只保留成员合法、不依赖 proxy-providers 的 select / url-test / fallback / load-balance 组；
+ *     订阅没有分组（或没有可用的手动选择组）时退回 AUTO（自动挑最快）+ PROXY（手动选择）
  *   - 不引用任何 rule-providers，不依赖订阅作者怎么写配置
  */
 object ConfigBuilder {
@@ -59,8 +63,6 @@ object ConfigBuilder {
         return INFO_NODE_KEYWORDS.any { low.contains(it) }
     }
 
-    private const val GROUP_AUTO = "AUTO"
-    private const val GROUP_MAIN = "PROXY"
     private const val HEALTH_CHECK_URL = "https://www.gstatic.com/generate_204"
     private val STACKS = setOf("mixed", "gvisor", "system")
     private val DEFAULT_DOH = listOf("https://doh.pub/dns-query", "https://dns.alidns.com/dns-query")
@@ -94,6 +96,81 @@ object ConfigBuilder {
         }
         val proxyNs = listOf(ns.firstOrNull { !it.startsWith("https://", ignoreCase = true) } ?: DEFAULT_DOH.first())
         return ns to proxyNs
+    }
+
+    private const val GROUP_AUTO = "AUTO"
+    private const val GROUP_MAIN = "PROXY"
+    private val GROUP_TYPES = setOf("select", "url-test", "fallback", "load-balance")
+    private val BUILTIN_TARGETS = setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS")
+
+    private data class KeptGroup(val name: String, val type: String, val map: Map<String, Any?>)
+
+    /**
+     * 识别并保留订阅里的策略组（策略组 = Clash 的 proxy-groups）。
+     * 只保留能安全落地的组：类型受支持、不引用 proxy-providers（use）、成员都是本次保留的节点/内置目标/其它保留组；
+     * 成员被全部过滤掉的组整体丢弃，并迭代到稳定（组引用组的情况）。
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun keepProxyGroups(raw: Any?, nodeNames: List<String>, testUrl: String): List<KeptGroup> {
+        val list = raw as? List<*> ?: return emptyList()
+        val candidates = LinkedHashMap<String, Map<String, Any?>>()
+        for (item in list) {
+            val m = item as? Map<String, Any?> ?: continue
+            val name = (m["name"] as? String)?.trim().orEmpty()
+            val type = (m["type"] as? String)?.trim()?.lowercase().orEmpty()
+            if (name.isEmpty() || type !in GROUP_TYPES) continue
+            if (m["use"] != null) continue
+            if (name == GROUP_AUTO) continue // AUTO 由 Kite 生成（url-test 全节点）
+            if (name in candidates) continue
+            candidates[name] = m
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        fun membersOf(name: String, m: Map<String, Any?>, valid: Set<String>): List<String> {
+            val out = LinkedHashSet<String>()
+            if (m["include-all"] == true || m["include-all-proxies"] == true) out.addAll(nodeNames)
+            val rawMembers = m["proxies"] as? List<*> ?: emptyList<Any?>()
+            for (x in rawMembers) {
+                val s = (x as? String)?.trim().orEmpty()
+                if (s.isNotEmpty() && s != name && s in valid) out.add(s)
+            }
+            return out.toList()
+        }
+
+        val kept = LinkedHashMap(candidates)
+        var rounds = 0
+        var changed = true
+        while (changed && rounds++ < 6) {
+            changed = false
+            val valid = HashSet<String>().apply {
+                addAll(nodeNames); addAll(BUILTIN_TARGETS); addAll(kept.keys)
+            }
+            val it = kept.entries.iterator()
+            while (it.hasNext()) {
+                val (name, m) = it.next()
+                if (membersOf(name, m, valid).isEmpty()) {
+                    it.remove()
+                    changed = true
+                }
+            }
+        }
+        if (kept.isEmpty()) return emptyList()
+
+        val validAll = HashSet<String>().apply {
+            addAll(nodeNames); addAll(BUILTIN_TARGETS); addAll(kept.keys)
+        }
+        return kept.map { (name, m) ->
+            val type = (m["type"] as? String)!!.trim().lowercase()
+            val out = LinkedHashMap<String, Any?>(m)
+            out["name"] = name
+            out["type"] = type
+            out["proxies"] = membersOf(name, m, validAll)
+            if (type == "url-test" || type == "fallback") {
+                if ((out["url"] as? String).isNullOrBlank()) out["url"] = testUrl.ifBlank { HEALTH_CHECK_URL }
+                if (out["interval"] == null) out["interval"] = 300
+            }
+            KeptGroup(name, type, out)
+        }
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -207,11 +284,38 @@ object ConfigBuilder {
         // GeoIP 规则会强制解析域名真实 IP，而国内 DoH 常把 www.gstatic.com / dl.google.com
         // 解析到国内 CDN IP（GeoIP=cn），导致 Google 域名命中 GEOIP,cn 被直连、无法访问。
         // 国内直连只按 GEOSITE,cn 判断域名；其余一律走 MATCH,PROXY。
+        // ---------- 3.1 策略组：保留订阅分组，缺失时退回 AUTO + PROXY ----------
+        val keptGroups = keepProxyGroups(root["proxy-groups"], nodeNames, testUrl)
+        val entryGroup = keptGroups.firstOrNull { it.type == "select" }?.name ?: GROUP_MAIN
+        val finalGroups = mutableListOf<Map<String, Any?>>()
+        finalGroups += keptGroups.map { it.map }
+        finalGroups += linkedMapOf<String, Any?>(
+            "name" to GROUP_AUTO,
+            "type" to "url-test",
+            "url" to testUrl.ifBlank { HEALTH_CHECK_URL },
+            "interval" to 300,
+            "tolerance" to 50,
+            "proxies" to nodeNames,
+        )
+        if (keptGroups.none { it.type == "select" }) {
+            finalGroups += linkedMapOf<String, Any?>(
+                "name" to GROUP_MAIN,
+                "type" to "select",
+                "proxies" to (listOf(GROUP_AUTO) + nodeNames),
+            )
+        }
+        val groupOrder = listOf(entryGroup) + finalGroups.map { it["name"] as String }.filter { it != entryGroup }
+        if (keptGroups.isNotEmpty()) {
+            FileLogger.i("cfg", "识别到 ${keptGroups.size} 个策略组：${keptGroups.joinToString("、") { "${it.name}(${it.type})" }}，入口组 $entryGroup")
+        } else {
+            FileLogger.i("cfg", "订阅没有可用的策略组，使用内置 AUTO + PROXY")
+        }
+
         val rules = mutableListOf<String>()
         if (hasGeoIp) rules.add("GEOIP,private,DIRECT,no-resolve")
         if (hasGeoSite) rules.add("GEOSITE,private,DIRECT")
         if (hasGeoSite) rules.add("GEOSITE,cn,DIRECT")
-        rules.add("MATCH,$GROUP_MAIN")
+        rules.add("MATCH,$entryGroup")
 
         val config = linkedMapOf<String, Any?>(
             "mixed-port" to 0,
@@ -233,21 +337,7 @@ object ConfigBuilder {
             "tun" to tun,
             "dns" to dns,
             "proxies" to nodes,
-            "proxy-groups" to listOf(
-                linkedMapOf<String, Any?>(
-                    "name" to GROUP_AUTO,
-                    "type" to "url-test",
-                    "url" to testUrl.ifBlank { HEALTH_CHECK_URL },
-                    "interval" to 300,
-                    "tolerance" to 50,
-                    "proxies" to nodeNames,
-                ),
-                linkedMapOf<String, Any?>(
-                    "name" to GROUP_MAIN,
-                    "type" to "select",
-                    "proxies" to (listOf(GROUP_AUTO) + nodeNames),
-                ),
-            ),
+            "proxy-groups" to finalGroups,
             "rules" to rules,
         )
 
@@ -255,7 +345,14 @@ object ConfigBuilder {
         out.writeText(dump(config))
         // 仅本地文件：供「导出日志」时读取实时连接表（不含在导出内容里）
         File(dir, "api.json").writeText("""{"port":$port,"secret":"$secret"}""")
-        FileLogger.i("cfg", "配置已生成：规则 ${rules.size} 条，TUN stack=$selectedStack，DNS=$dnsMode(fake-ip=$fakeIp)，出口组 $GROUP_MAIN → $GROUP_AUTO")
+        // 供 UI 稳定排序：入口组、策略组顺序、节点顺序（mihomo /proxies 返回的 JSON 对象顺序是随机的）
+        val layout = JSONObject().apply {
+            put("entry", entryGroup)
+            put("groups", JSONArray(groupOrder))
+            put("nodes", JSONArray(nodeNames))
+        }
+        File(dir, "groups.json").writeText(layout.toString())
+        FileLogger.i("cfg", "配置已生成：规则 ${rules.size} 条，TUN stack=$selectedStack，DNS=$dnsMode(fake-ip=$fakeIp)，入口组 $entryGroup（共 ${finalGroups.size} 个策略组）")
 
         return RuntimeConfig(
             configPath = out.absolutePath,

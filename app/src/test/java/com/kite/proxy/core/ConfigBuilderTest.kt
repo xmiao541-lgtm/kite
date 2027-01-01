@@ -1,5 +1,6 @@
 package com.kite.proxy.core
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -84,6 +85,114 @@ proxies:
         assertFalse(text.contains("secret-should-not-appear"))
         assertTrue(text.contains("美国-VLESS-3"))
         File(rt.configPath).delete()
+        home.delete()
+    }
+
+    private val groupedSubscription = """
+proxies:
+  - name: "香港01"
+    type: vless
+    server: hk.example.com
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+  - name: "日本01"
+    type: trojan
+    server: jp.example.com
+    port: 443
+    password: pw
+  - name: "剩余流量：100GB"
+    type: trojan
+    server: info.example.com
+    port: 443
+    password: pw
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "♻️ 自动选择"
+      - "🇭🇰 香港"
+      - "香港01"
+      - "日本01"
+      - "不存在的节点"
+      - "❌ 坏组"
+  - name: "♻️ 自动选择"
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    proxies: ["香港01", "日本01", "剩余流量：100GB"]
+  - name: "🇭🇰 香港"
+    type: select
+    proxies: ["香港01"]
+  - name: "❌ 坏组"
+    type: select
+    proxies: ["剩余流量：100GB"]
+  - name: "provider组"
+    type: select
+    use: [some-provider]
+  - name: "AUTO"
+    type: select
+    proxies: ["香港01"]
+rules:
+  - MATCH,🚀 节点选择
+""".trimIndent()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun loadConfig(rt: ConfigBuilder.RuntimeConfig): Map<String, Any?> =
+        Yaml(SafeConstructor(LoaderOptions())).load<Any?>(File(rt.configPath).readText()) as Map<String, Any?>
+
+    @Test
+    fun build_keepsSubscriptionProxyGroups() {
+        val home = File(System.getProperty("java.io.tmpdir"), "kite-group-test-${System.nanoTime()}")
+        val rt = ConfigBuilder.build(sourceYaml = groupedSubscription, fd = 7, homeDir = home.absolutePath)
+        val root = loadConfig(rt)
+        val groups = root["proxy-groups"] as List<Map<String, Any?>>
+        // 坏组（成员只剩伪节点）、依赖 proxy-providers 的组、与内置重名的 AUTO 均被丢弃，再补上内置 AUTO
+        assertEquals(listOf("🚀 节点选择", "♻️ 自动选择", "🇭🇰 香港", "AUTO"), groups.map { it["name"] })
+        // 手动组里不存在的节点与已丢弃的组被剔除
+        assertEquals(
+            listOf("♻️ 自动选择", "🇭🇰 香港", "香港01", "日本01"),
+            groups[0]["proxies"],
+        )
+        assertEquals("url-test", groups[1]["type"])
+        assertEquals(listOf("香港01", "日本01"), groups[1]["proxies"])
+        assertEquals("select", groups[2]["type"])
+        // 入口组 = 订阅里第一个手动组，规则 MATCH 指向它
+        assertEquals("MATCH,🚀 节点选择", (root["rules"] as List<String>).last())
+        // UI 布局文件
+        val layout = JSONObject(File(home, "groups.json").readText())
+        assertEquals("🚀 节点选择", layout.getString("entry"))
+        val order = layout.getJSONArray("groups").let { a -> (0 until a.length()).map { a.getString(it) } }
+        assertEquals(listOf("🚀 节点选择", "♻️ 自动选择", "🇭🇰 香港", "AUTO"), order)
+        val nodeOrder = layout.getJSONArray("nodes").let { a -> (0 until a.length()).map { a.getString(it) } }
+        assertEquals(listOf("香港01", "日本01"), nodeOrder)
+        File(rt.configPath).delete()
+        File(home, "groups.json").delete()
+        home.delete()
+    }
+
+    @Test
+    fun build_addsManualProxyGroupWhenNoSelectGroupExists() {
+        val yaml = """
+proxies:
+  - name: "香港01"
+    type: trojan
+    server: hk.example.com
+    port: 443
+    password: pw
+proxy-groups:
+  - name: "自动测速"
+    type: url-test
+    proxies: ["香港01"]
+""".trimIndent()
+        val home = File(System.getProperty("java.io.tmpdir"), "kite-group-test-${System.nanoTime()}")
+        val rt = ConfigBuilder.build(sourceYaml = yaml, fd = 8, homeDir = home.absolutePath)
+        val root = loadConfig(rt)
+        val groups = root["proxy-groups"] as List<Map<String, Any?>>
+        assertEquals(listOf("自动测速", "AUTO", "PROXY"), groups.map { it["name"] })
+        assertEquals("MATCH,PROXY", (root["rules"] as List<String>).last())
+        assertEquals(listOf("AUTO", "香港01"), groups[2]["proxies"])
+        File(rt.configPath).delete()
+        File(home, "groups.json").delete()
         home.delete()
     }
 }

@@ -12,8 +12,8 @@ android {
         applicationId = "com.kite.proxy"
         minSdk = 29
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.0.10"
+        versionCode = 29
+        versionName = "1.0.11"
         // 正式包只带 arm64（华为 P70 Pro 等现代设备）；
         // 本地模拟器回归测试时设 KITE_X86_ONLY=1 编 x86_64 测试包，不改变正式产物。
         ndk {
@@ -82,6 +82,8 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
+    // Material Rounded 图标（核心集，随 compose BOM 版本对齐）
+    implementation("androidx.compose.material:material-icons-core")
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)

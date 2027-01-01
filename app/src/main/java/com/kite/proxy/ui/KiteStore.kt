@@ -42,6 +42,17 @@ data class NodeItem(
 
 data class ProfileUpdateResult(val error: String?, val changed: Boolean)
 
+/** 策略组（Clash proxy-group）：type 为内核返回的 Selector / URLTest / Fallback / LoadBalance / Relay */
+data class GroupItem(
+    val name: String,
+    val type: String,
+    val now: String,
+    val all: List<String>,
+    val isEntry: Boolean,
+)
+
+private data class GroupLayout(val entry: String, val groups: List<String>, val nodes: List<String>)
+
 data class KiteUiState(
     val vpnState: VpnState = VpnState.Disconnected,
     val mode: String = "rule",
@@ -49,6 +60,8 @@ data class KiteUiState(
     val currentNode: String = "",
     val autoNode: String = "",
     val nodes: List<NodeItem> = emptyList(),
+    val groups: List<GroupItem> = emptyList(),
+    val entryGroup: String = "PROXY",
     val upRate: Long = 0,
     val downRate: Long = 0,
     val upTotal: Long = 0,
@@ -104,6 +117,22 @@ object KiteStore {
         }.getOrNull()
     }
 
+    /** 读取配置生成时写下的分组布局（入口组 / 组顺序 / 节点顺序）；旧配置没有该文件时返回 null */
+    private fun readLayout(ctx: Context): GroupLayout? {
+        val f = File(ctx.filesDir, "mihomo/groups.json")
+        if (!f.exists()) return null
+        return runCatching {
+            val jo = JSONObject(f.readText())
+            val groups = jo.optJSONArray("groups")
+            val nodes = jo.optJSONArray("nodes")
+            GroupLayout(
+                entry = jo.optString("entry").ifBlank { "PROXY" },
+                groups = (0 until (groups?.length() ?: 0)).mapNotNull { groups?.optString(it) },
+                nodes = (0 until (nodes?.length() ?: 0)).mapNotNull { nodes?.optString(it) },
+            )
+        }.getOrNull()
+    }
+
     private suspend fun poll() {
         val ctx = appCtx ?: return
         val rawState = VpnController.state.value
@@ -132,6 +161,8 @@ object KiteStore {
                     currentNode = "",
                     autoNode = "",
                     nodes = emptyList(),
+                    groups = emptyList(),
+                    entryGroup = "PROXY",
                     upRate = 0,
                     downRate = 0,
                     upTotal = 0,
@@ -161,17 +192,48 @@ object KiteStore {
         val mode = configs?.optString("mode")?.takeIf { it.isNotBlank() } ?: SettingsStore.mode
         val now = synchronized(delayLock) { delayMap.toMap() }
 
+        val layout = readLayout(ctx)
         _ui.update { prev ->
             var nodes = emptyList<NodeItem>()
             var current = ""
             var auto = ""
+            var groups = emptyList<GroupItem>()
+            var entryName = layout?.entry ?: "PROXY"
             if (px != null) {
-                val group = px.optJSONObject("PROXY")
-                val arr = group?.optJSONArray("all")
-                val names = (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optString(it) }
-                current = group?.optString("now").orEmpty()
+                val groupTypes = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
+                val ordered = (layout?.groups ?: listOf("PROXY", "AUTO")).filter { px.optJSONObject(it) != null }
+                groups = ordered.map { gname ->
+                    val o = px.optJSONObject(gname)!!
+                    GroupItem(
+                        name = gname,
+                        type = o.optString("type"),
+                        now = o.optString("now"),
+                        all = o.optJSONArray("all")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it) } } ?: emptyList(),
+                        isEntry = gname == entryName,
+                    )
+                }
+                val entry = groups.firstOrNull { it.isEntry }
+                    ?: groups.firstOrNull { it.type == "Selector" }
+                    ?: groups.firstOrNull()
+                if (entry != null) entryName = entry.name
+                // 入口组当前值可能是子策略组（如「节点选择 → 自动选择 → 香港01」），沿链路解析到真实节点
+                fun resolve(start: String): String {
+                    var cur = start
+                    var depth = 0
+                    while (depth++ < 8) {
+                        val g = groups.firstOrNull { it.name == cur } ?: break
+                        val next = g.now
+                        if (next.isBlank() || next == cur) break
+                        cur = next
+                    }
+                    return cur
+                }
+                current = entry?.let { resolve(it.now) } ?: ""
                 auto = px.optJSONObject("AUTO")?.optString("now").orEmpty()
-                nodes = names.map { name ->
+                    .ifBlank { groups.firstOrNull { it.type == "URLTest" }?.now.orEmpty() }
+                val entryNodes = entry?.all?.filter { px.optJSONObject(it)?.optString("type") !in groupTypes } ?: emptyList()
+                val nodeOrder = layout?.nodes?.takeIf { it.isNotEmpty() } ?: entryNodes
+                nodes = nodeOrder.filter { px.optJSONObject(it) != null }.map { name ->
                     val hist = px.optJSONObject(name)?.optJSONArray("history")
                     val d = now[name] ?: (
                         if (hist != null && hist.length() > 0)
@@ -199,6 +261,8 @@ object KiteStore {
                 currentNode = current,
                 autoNode = auto,
                 nodes = nodes,
+                groups = groups,
+                entryGroup = entryName,
                 upRate = up,
                 downRate = down,
                 upTotal = conns?.optLong("uploadTotal", 0) ?: prev.upTotal,
@@ -216,13 +280,31 @@ object KiteStore {
         }
     }
 
+    /** 手动选节点：优先写入口组（如「节点选择」），其次任一包含该节点的手动组 */
     fun selectNode(name: String) = scope.launch {
         val api = apiClient() ?: return@launch
-        if (api.select("PROXY", name)) {
-            FileLogger.i("ui", "已切换出口 → $name")
+        val s = _ui.value
+        val entry = s.groups.firstOrNull { it.isEntry } ?: s.groups.firstOrNull { it.type == "Selector" }
+        val target = when {
+            entry != null && name in entry.all -> entry.name
+            else -> s.groups.firstOrNull { it.type == "Selector" && name in it.all }?.name ?: "PROXY"
+        }
+        if (api.select(target, name)) {
+            FileLogger.i("ui", "已切换 $target → $name")
             poll()
         } else {
-            FileLogger.w("ui", "切换出口失败：$name")
+            FileLogger.w("ui", "切换出口失败：$target → $name")
+        }
+    }
+
+    /** 在指定策略组里手动选择某一项（节点或子策略组） */
+    fun selectGroupOption(group: String, option: String) = scope.launch {
+        val api = apiClient() ?: return@launch
+        if (api.select(group, option)) {
+            FileLogger.i("ui", "策略组 $group 选择 → $option")
+            poll()
+        } else {
+            FileLogger.w("ui", "策略组切换失败：$group → $option")
         }
     }
 
