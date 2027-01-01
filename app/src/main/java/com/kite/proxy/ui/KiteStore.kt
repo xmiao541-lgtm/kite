@@ -10,6 +10,7 @@ import com.kite.proxy.parser.SubscriptionFetcher
 import com.kite.proxy.parser.SubscriptionParser
 import com.kite.proxy.service.VpnController
 import com.kite.proxy.service.VpnState
+import com.kite.proxy.service.reconciledVpnState
 import com.kite.proxy.util.FileLogger
 import com.kite.proxy.util.Redactor
 import kotlinx.coroutines.CancellationException
@@ -105,7 +106,14 @@ object KiteStore {
 
     private suspend fun poll() {
         val ctx = appCtx ?: return
-        val state = VpnController.state.value
+        val rawState = VpnController.state.value
+        val api = apiClient()
+        val coreVersion = api?.version()
+        val state = reconciledVpnState(rawState, coreVersion, api?.port ?: 0)
+        if (state != rawState && state is VpnState.Connected) {
+            VpnController.update(state)
+            FileLogger.i("ui", "状态已按控制面校正：已连接（内核 ${state.version}，端口 ${state.port}）")
+        }
 
         // 内核日志每轮都读（连接失败时也能看到原因）
         val coreFile = File(ctx.filesDir, "mihomo/logs/core.log")
@@ -142,7 +150,6 @@ object KiteStore {
             return
         }
 
-        val api = apiClient()
         if (api == null) {
             _ui.update { it.copy(vpnState = state, coreLog = coreLog) }
             return

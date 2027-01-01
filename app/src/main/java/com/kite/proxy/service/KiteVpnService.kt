@@ -60,6 +60,9 @@ class KiteVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pfd: ParcelFileDescriptor? = null
 
+    /** detachFd() 后内核持有的真实 fd；pfd.close() 不会关闭它，必须显式 Os.close(fd) */
+    private var tunFd = -1
+
     /** 已连接（控制面就绪） */
     private var running = false
 
@@ -147,10 +150,28 @@ class KiteVpnService : VpnService() {
                             connecting = false
                         }
                     }
+                } else if (running) {
+                    // 服务被复用但 VpnController 状态丢失（进程重建 / START_STICKY 恢复）：
+                    // 以控制面为准重新同步，避免「能上网但界面显示未连接」。
+                    val api = apiClientFromFiles()
+                    val v = api?.version()
+                    if (v != null) {
+                        VpnController.update(VpnState.Connected(v, api.port))
+                        updateNotification("已连接 · 内核 $v")
+                    }
                 }
             }
         }
         return START_STICKY
+    }
+
+    private fun apiClientFromFiles(): ClashApiClient? {
+        val f = File(filesDir, "mihomo/api.json")
+        if (!f.exists()) return null
+        return runCatching {
+            val jo = org.json.JSONObject(f.readText())
+            ClashApiClient(jo.getInt("port"), jo.getString("secret"))
+        }.getOrNull()
     }
 
     private suspend fun connect() {
@@ -208,6 +229,7 @@ class KiteVpnService : VpnService() {
 
         val newPfd = builder.establish() ?: error("VPN 授权被拒绝，或已有其他 VPN 正在运行")
         val fd = newPfd.detachFd()
+        tunFd = fd
         pfd = newPfd
         FileLogger.i("vpn", "TUN 已建立，fd=$fd, ipv6=$ipv6, stack=$stack")
 
@@ -350,11 +372,16 @@ class KiteVpnService : VpnService() {
         running = false
         if (needKernelStop) SettingsStore.lastConnected = false
 
+        // 断开立即删除控制面索引：轮询随即停止把已停服务误判为「已连接」
+        runCatching { File(filesDir, "mihomo/api.json").delete() }
+
         try {
             pfd?.close()
         } catch (_: Throwable) {
         }
         pfd = null
+        val fdToClose = tunFd
+        tunFd = -1
 
         if (needKernelStop) {
             // 内核停止放到独立线程：Go 侧清理如果卡住，也不能拖住主线程 / stopSelf
@@ -366,9 +393,14 @@ class KiteVpnService : VpnService() {
                 } catch (t: Throwable) {
                     FileLogger.e("vpn", "停止内核失败", t)
                 } finally {
+                    // detachFd() 后 pfd.close() 不关闭底层 fd，必须等内核停完再显式关闭，
+                    // 否则会出现「界面已断开但 TUN 还挂着能上网」的幽灵状态。
+                    if (fdToClose >= 0) runCatching { ParcelFileDescriptor.adoptFd(fdToClose).close() }
                     kernelStopping.set(false)
                 }
             }, "kite-kernel-stop").start()
+        } else if (fdToClose >= 0) {
+            runCatching { ParcelFileDescriptor.adoptFd(fdToClose).close() }
         }
 
         if (VpnController.state.value !is VpnState.Error) {

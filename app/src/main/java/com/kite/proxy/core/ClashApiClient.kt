@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
  * 阶段 0：/version 就绪探测；/proxies、/proxies/{name}/delay 用于连接后的自诊断。
  * 阶段 3 再补 /configs、/traffic、/logs。
  */
-class ClashApiClient(private val port: Int, private val secret: String) {
+class ClashApiClient(val port: Int, private val secret: String) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(1, TimeUnit.SECONDS)
         .readTimeout(2, TimeUnit.SECONDS)
