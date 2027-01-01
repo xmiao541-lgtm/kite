@@ -103,6 +103,37 @@ object ConfigBuilder {
     private val GROUP_TYPES = setOf("select", "url-test", "fallback", "load-balance")
     private val BUILTIN_TARGETS = setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS")
 
+    /**
+     * 不依赖 Geo 数据的国内直连兜底规则。
+     *
+     * 真机上 GeoSite.dat / geoip.metadb 预取失败时（弱网、镜像不可达），如果只写 GEOSITE,cn，
+     * 国内流量会全部落到 MATCH 走代理，表现为「国内 App 发不出消息、一直转圈」。
+     * 这里把最常见的国内域名后缀与内网网段写死，保证即使 Geo 缺失国内也能直连。
+     */
+    private val PRIVATE_CIDRS = listOf(
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
+        "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/4", "255.255.255.255/32",
+    )
+    private val CN_DOMAIN_SUFFIXES = listOf(
+        "qq.com", "weixin.com", "weixinbridge.com", "servicewechat.com", "wechat.com",
+        "tencent.com", "tencent-cloud.net", "gtimg.cn", "gtimg.com", "qpic.cn", "qlogo.cn",
+        "tenpay.com", "qcloud.com", "myqcloud.com",
+        "baidu.com", "bdstatic.com", "bdimg.com", "baidustatic.com",
+        "taobao.com", "tmall.com", "alipay.com", "alipayobjects.com", "aliyun.com",
+        "alicdn.com", "aliyuncs.com", "amap.com", "autonavi.com",
+        "jd.com", "360buyimg.com", "pinduoduo.com", "yangkeduo.com",
+        "bytedance.com", "byteimg.com", "douyin.com", "douyinpic.com", "douyinvod.com",
+        "snssdk.com", "ixigua.com", "toutiao.com", "feishu.cn",
+        "163.com", "126.com", "126.net", "127.net", "netease.com",
+        "bilibili.com", "hdslb.com", "bilivideo.com", "zhihu.com", "zhimg.com",
+        "weibo.com", "weibo.cn", "sina.com.cn", "sinaimg.cn", "sohu.com",
+        "iqiyi.com", "youku.com", "meituan.com", "meituan.net", "dianping.com",
+        "didiglobal.com", "xiaojukeji.com", "xiaohongshu.com", "xhscdn.com",
+        "kuaishou.com", "gifshow.com", "xiaomi.com", "mi.com", "miui.com",
+        "huawei.com", "hicloud.com", "honor.com", "oppo.com", "vivo.com", "realme.com",
+        "alibaba.com", "1688.com", "cainiao.com", "ele.me", "mgtv.com", "le.com",
+    )
+
     private data class KeptGroup(val name: String, val type: String, val map: Map<String, Any?>)
 
     /**
@@ -120,7 +151,6 @@ object ConfigBuilder {
             val type = (m["type"] as? String)?.trim()?.lowercase().orEmpty()
             if (name.isEmpty() || type !in GROUP_TYPES) continue
             if (m["use"] != null) continue
-            if (name == GROUP_AUTO) continue // AUTO 由 Kite 生成（url-test 全节点）
             if (name in candidates) continue
             candidates[name] = m
         }
@@ -287,21 +317,28 @@ object ConfigBuilder {
         // ---------- 3.1 策略组：保留订阅分组，缺失时退回 AUTO + PROXY ----------
         val keptGroups = keepProxyGroups(root["proxy-groups"], nodeNames, testUrl)
         val entryGroup = keptGroups.firstOrNull { it.type == "select" }?.name ?: GROUP_MAIN
+        // 订阅已经自带自动选择组（url-test / fallback）时不再追加内置 AUTO，
+        // 否则策略组列表里会出现两个「自动选择」，且入口组里的「自动选择」与 AUTO 出口不一致。
+        val autoGroupName = keptGroups.firstOrNull { it.type == "url-test" || it.type == "fallback" }?.name
         val finalGroups = mutableListOf<Map<String, Any?>>()
         finalGroups += keptGroups.map { it.map }
-        finalGroups += linkedMapOf<String, Any?>(
-            "name" to GROUP_AUTO,
-            "type" to "url-test",
-            "url" to testUrl.ifBlank { HEALTH_CHECK_URL },
-            "interval" to 300,
-            "tolerance" to 50,
-            "proxies" to nodeNames,
-        )
+        var builtinAuto: String? = null
+        if (autoGroupName == null) {
+            builtinAuto = if (keptGroups.any { it.name == GROUP_AUTO }) "KITE-AUTO" else GROUP_AUTO
+            finalGroups += linkedMapOf<String, Any?>(
+                "name" to builtinAuto,
+                "type" to "url-test",
+                "url" to testUrl.ifBlank { HEALTH_CHECK_URL },
+                "interval" to 300,
+                "tolerance" to 50,
+                "proxies" to nodeNames,
+            )
+        }
         if (keptGroups.none { it.type == "select" }) {
             finalGroups += linkedMapOf<String, Any?>(
                 "name" to GROUP_MAIN,
                 "type" to "select",
-                "proxies" to (listOf(GROUP_AUTO) + nodeNames),
+                "proxies" to (listOfNotNull(autoGroupName ?: builtinAuto) + nodeNames),
             )
         }
         val groupOrder = listOf(entryGroup) + finalGroups.map { it["name"] as String }.filter { it != entryGroup }
@@ -311,10 +348,21 @@ object ConfigBuilder {
             FileLogger.i("cfg", "订阅没有可用的策略组，使用内置 AUTO + PROXY")
         }
 
+        // 规则：国内直连 + 其余走入口组。
+        //
+        // 1) 不依赖 Geo 的兜底直连规则永远在最前（内网网段 + .cn + 常见国内域名），
+        //    Geo 数据缺失时也不会把国内流量全部甩给代理。
+        // 2) GEOIP,cn 只以 no-resolve 形式出现：fake-ip 模式下域名连接不会触发解析，
+        //    避免 doh.pub 把 Google 域名解析到国内 CDN IP 而被误判直连；
+        //    但 App 自己用 HTTPDNS / 硬编码 IP 直连国内服务器（微信等）时能正确命中直连。
         val rules = mutableListOf<String>()
         if (hasGeoIp) rules.add("GEOIP,private,DIRECT,no-resolve")
+        for (cidr in PRIVATE_CIDRS) rules.add("IP-CIDR,$cidr,DIRECT,no-resolve")
         if (hasGeoSite) rules.add("GEOSITE,private,DIRECT")
+        rules.add("DOMAIN-SUFFIX,cn,DIRECT")
+        for (suffix in CN_DOMAIN_SUFFIXES) rules.add("DOMAIN-SUFFIX,$suffix,DIRECT")
         if (hasGeoSite) rules.add("GEOSITE,cn,DIRECT")
+        if (hasGeoIp) rules.add("GEOIP,cn,DIRECT,no-resolve")
         rules.add("MATCH,$entryGroup")
 
         val config = linkedMapOf<String, Any?>(

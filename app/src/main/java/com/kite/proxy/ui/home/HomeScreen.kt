@@ -417,7 +417,7 @@ private fun ConnectionCard(
             Text(
                 text = when (val s = state.vpnState) {
                     is VpnState.Connected ->
-                        "${state.currentNode.ifBlank { "AUTO" }} · 已连接 ${Formatters.duration((System.currentTimeMillis() - state.connectedAt).coerceAtLeast(0))}"
+                        "${state.currentNode.ifBlank { "节点选择中" }} · 已连接 ${Formatters.duration((System.currentTimeMillis() - state.connectedAt).coerceAtLeast(0))}"
                     is VpnState.Connecting -> "正在建立 TUN 隧道…"
                     is VpnState.Error -> s.message.ifBlank { "请重试或导出诊断" }
                     is VpnState.Disconnected -> "轻触电源键开启代理"

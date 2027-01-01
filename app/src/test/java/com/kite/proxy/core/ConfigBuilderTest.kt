@@ -81,7 +81,13 @@ proxies:
         assertEquals(listOf("198.18.0.1/30"), tun["inet4-address"])
         @Suppress("UNCHECKED_CAST")
         val rules = root["rules"] as List<String>
-        assertEquals(listOf("MATCH,PROXY"), rules)
+        // Geo 数据缺失时也必须有国内直连兜底规则，否则国内 App 会全部走代理
+        assertEquals("MATCH,PROXY", rules.last())
+        assertTrue(rules.contains("DOMAIN-SUFFIX,cn,DIRECT"))
+        assertTrue(rules.contains("DOMAIN-SUFFIX,qq.com,DIRECT"))
+        assertTrue(rules.contains("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"))
+        // 没有 geo 文件时不生成任何 GEOIP / GEOSITE 规则
+        assertFalse(rules.any { it.startsWith("GEOIP,") || it.startsWith("GEOSITE,") })
         assertFalse(text.contains("secret-should-not-appear"))
         assertTrue(text.contains("美国-VLESS-3"))
         File(rt.configPath).delete()
@@ -146,8 +152,14 @@ rules:
         val rt = ConfigBuilder.build(sourceYaml = groupedSubscription, fd = 7, homeDir = home.absolutePath)
         val root = loadConfig(rt)
         val groups = root["proxy-groups"] as List<Map<String, Any?>>
-        // 坏组（成员只剩伪节点）、依赖 proxy-providers 的组、与内置重名的 AUTO 均被丢弃，再补上内置 AUTO
+        // 坏组（成员只剩伪节点）、依赖 proxy-providers 的组被丢弃；订阅自带的 AUTO 保留；
+        // 订阅已有自动选择组（url-test）时不再追加内置 AUTO，避免两个「自动选择」
         assertEquals(listOf("🚀 节点选择", "♻️ 自动选择", "🇭🇰 香港", "AUTO"), groups.map { it["name"] })
+        assertEquals(1, groups.count { it["name"] == "AUTO" })
+        assertEquals("select", groups[3]["type"])
+        assertEquals(listOf("香港01"), groups[3]["proxies"])
+        assertEquals("url-test", groups[1]["type"])
+        assertFalse(groups.any { it["name"] == "KITE-AUTO" })
         // 手动组里不存在的节点与已丢弃的组被剔除
         assertEquals(
             listOf("♻️ 自动选择", "🇭🇰 香港", "香港01", "日本01"),
@@ -188,9 +200,39 @@ proxy-groups:
         val rt = ConfigBuilder.build(sourceYaml = yaml, fd = 8, homeDir = home.absolutePath)
         val root = loadConfig(rt)
         val groups = root["proxy-groups"] as List<Map<String, Any?>>
-        assertEquals(listOf("自动测速", "AUTO", "PROXY"), groups.map { it["name"] })
+        // 订阅只有自动组、没有手动组：补内置 PROXY 作为入口，成员直接引用订阅的自动组，不再多造一个 AUTO
+        assertEquals(listOf("自动测速", "PROXY"), groups.map { it["name"] })
         assertEquals("MATCH,PROXY", (root["rules"] as List<String>).last())
-        assertEquals(listOf("AUTO", "香港01"), groups[2]["proxies"])
+        assertEquals(listOf("自动测速", "香港01"), groups[1]["proxies"])
+        File(rt.configPath).delete()
+        File(home, "groups.json").delete()
+        home.delete()
+    }
+
+    @Test
+    fun build_addsBuiltinAutoOnlyWhenSubscriptionHasNoAutoGroup() {
+        val yaml = """
+proxies:
+  - name: "香港01"
+    type: trojan
+    server: hk.example.com
+    port: 443
+    password: pw
+  - name: "日本01"
+    type: trojan
+    server: jp.example.com
+    port: 443
+    password: pw
+""".trimIndent()
+        val home = File(System.getProperty("java.io.tmpdir"), "kite-group-test-${System.nanoTime()}")
+        val rt = ConfigBuilder.build(sourceYaml = yaml, fd = 9, homeDir = home.absolutePath)
+        val root = loadConfig(rt)
+        val groups = root["proxy-groups"] as List<Map<String, Any?>>
+        assertEquals(listOf("AUTO", "PROXY"), groups.map { it["name"] })
+        assertEquals("url-test", groups[0]["type"])
+        assertEquals(listOf("香港01", "日本01"), groups[0]["proxies"])
+        assertEquals(listOf("AUTO", "香港01", "日本01"), groups[1]["proxies"])
+        assertEquals("MATCH,PROXY", (root["rules"] as List<String>).last())
         File(rt.configPath).delete()
         File(home, "groups.json").delete()
         home.delete()

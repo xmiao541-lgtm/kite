@@ -299,30 +299,44 @@ class KiteVpnService : VpnService() {
         }
     }
 
-    /** 连接后出口自检：确认 AUTO 选中的节点能访问 Google，并输出连接表验证 TUN 分流。 */
+    /** 连接后出口自检：确认入口组当前出口能访问 Google，并输出连接表验证 TUN 分流。 */
     private suspend fun checkEgress(api: ClashApiClient) {
         try {
-            // url-test 首轮健康检查要几秒；启动瞬间 AUTO.now 还是成员列表第一个，
+            // url-test 首轮健康检查要几秒；启动瞬间自动组 now 还是成员列表第一个，
             // 过早测速会测到尚未被替换的初始节点，产生假失败。
             delay(5000)
             val proxies = api.proxies()
-            val auto = proxies?.optJSONObject("AUTO")
-            val main = proxies?.optJSONObject("PROXY")
+            // 入口组与自动组以配置生成时写下的 groups.json 为准（不再假定一定有 AUTO / PROXY）
+            val layout = runCatching {
+                val f = File(filesDir, "mihomo/groups.json")
+                if (f.exists()) org.json.JSONObject(f.readText()) else null
+            }.getOrNull()
+            val entryName = layout?.optString("entry")?.takeIf { it.isNotBlank() } ?: "PROXY"
+            val layoutGroups = layout?.optJSONArray("groups")?.let { a ->
+                (0 until a.length()).mapNotNull { a.optString(it) }
+            } ?: emptyList()
+            val entry = proxies?.optJSONObject(entryName)
+            val autoName = layoutGroups.firstOrNull { g ->
+                val t = proxies?.optJSONObject(g)?.optString("type")
+                t == "URLTest" || t == "Fallback"
+            }
+            val auto = autoName?.let { proxies?.optJSONObject(it) }
             FileLogger.i(
                 "diag",
-                "出口组 PROXY → ${main?.optString("now").orEmpty()}，" +
-                    "AUTO → ${auto?.optString("now").orEmpty()}"
+                "出口组 $entryName → ${entry?.optString("now").orEmpty()}，" +
+                    "自动组 ${autoName ?: "无"} → ${auto?.optString("now").orEmpty()}"
             )
             val probeUrl = SettingsStore.testUrl.ifBlank { "https://www.gstatic.com/generate_204" }
+            val probeTarget = entryName
             var (d, err) = api.delay(
-                "AUTO",
+                probeTarget,
                 testUrl = probeUrl,
                 timeoutMs = 8000,
             )
             if (d == null) {
                 delay(3000)
                 val retry = api.delay(
-                    "AUTO",
+                    probeTarget,
                     testUrl = probeUrl,
                     timeoutMs = 8000,
                 )
@@ -415,13 +429,15 @@ class KiteVpnService : VpnService() {
                 } catch (t: Throwable) {
                     FileLogger.e("vpn", "停止内核失败", t)
                 } finally {
-                    // detachFd() 后 pfd.close() 不关闭底层 fd，必须等内核停完再显式关闭，
-                    // 否则会出现「界面已断开但 TUN 还挂着能上网」的幽灵状态。
-                    if (fdToClose >= 0) runCatching { ParcelFileDescriptor.adoptFd(fdToClose).close() }
+                    // 注意：fd 交给内核后由 mihomo 在 Shutdown 时自己关闭。
+                    // 这里绝对不能再 ParcelFileDescriptor.adoptFd(fd).close()：
+                    // 该 fd 仍带 fdsan 所有权标记，adoptFd 会触发 fdsan abort（SIGABRT），
+                    // 表现就是「点断开连接时 App 闪退」（Android 13 模拟器已复现并抓到堆栈）。
                     kernelStopping.set(false)
                 }
             }, "kite-kernel-stop").start()
         } else if (fdToClose >= 0) {
+            // 内核从未启动过：fd 刚 detach 出来、没交给 Go 也没被复用，adopt 后关闭即可
             runCatching { ParcelFileDescriptor.adoptFd(fdToClose).close() }
         }
 

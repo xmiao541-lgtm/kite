@@ -447,8 +447,10 @@ object KiteStore {
             if (px == null) {
                 live.appendLine("GET /proxies 失败（控制面不可达）")
             } else {
-                live.appendLine("PROXY 当前选择: ${px.optJSONObject("PROXY")?.optString("now").orEmpty()}")
-                live.appendLine("AUTO 当前出口: ${px.optJSONObject("AUTO")?.optString("now").orEmpty()}")
+                val entryName = readLayout(context)?.entry ?: "PROXY"
+                live.appendLine("入口组 $entryName 当前选择: ${px.optJSONObject(entryName)?.optString("now").orEmpty()}")
+                val autoName = _ui.value.groups.firstOrNull { it.type == "URLTest" || it.type == "Fallback" }?.name
+                live.appendLine("自动组 ${autoName ?: "无"} 当前出口: ${autoName?.let { px.optJSONObject(it)?.optString("now") }.orEmpty()}")
             }
             val conns = api.connections()
             if (conns == null) {
