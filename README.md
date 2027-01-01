@@ -27,6 +27,7 @@
 - v1.0.6（架构 §9 阶段 5）：DNS 设置（加密 DoH / 本地 UDP / 自定义 DNS + fake-ip 开关）、每日流量累计（首页显示今日上下行）、实时日志页（内核/运行日志切换、级别过滤、搜索、暂停滚动、脱敏复制与导出）、`ConfigBuilder` 单元测试（3 项全绿）与 CI 单测步骤。
 - v1.0.7（架构 §9 阶段 6 / 7）：按 FlClash Dashboard 风格重构界面（状态大卡 + 圆形开关与柔和光晕、28dp 连续圆角与四级 surface 分层、状态胶囊、延迟色标、双序列速率图、浮动底部导航、品牌色 SplashScreen）；订阅 `subscription-userinfo` 流量/到期展示、每个订阅独立自动更新开关、ZXing + CameraX 扫码与相册识别导入、口令加密 `.kitebak` 备份恢复（PBKDF2 20 万次 + AES-256-GCM）、开机自动连接开关（默认关闭）、Release R8 混淆与 `docs/HARMONYOS.md`。
 - v1.0.8：修复「代理可用但界面仍显示未连接」——以 mihomo 控制面 `/version` 为权威校正 UI 状态（进程重建 / 服务复用导致内存状态丢失时自动恢复），服务复用时主动同步状态与通知；断开时删除控制面索引并显式 `ParcelFileDescriptor.adoptFd(fd).close()`，避免幽灵 TUN。新增 `VpnStateResolverTest` 单测。
+- v1.0.9：定位并修复 v1.0.6 引入的真正根因——mihomo `GET /traffic` 是永不结束的 chunked 持续流，原 `ClashApiClient.traffic()` 用 `body.string()` 等待流结束，导致 `KiteStore.poll()` 永久阻塞在流量采样、UI 状态再也不刷新（而内核与代理完全正常）。改为只读第一帧 JSON 后立即关闭响应，并新增 `ClashApiClientTrafficTest` 流式回归单测。Android 13 模拟器端到端实测：连接后界面显示「运行中 / 隧道已建立 / AUTO / 130ms」，Chrome 访问 gstatic 经代理出口且速率与今日流量实时更新，切后台再返回状态保持。
 
 ## 构建
 

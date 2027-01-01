@@ -87,7 +87,7 @@ object KiteStore {
                 try {
                     poll()
                 } catch (t: Throwable) {
-                    FileLogger.w("ui", "状态轮询异常：${t.message}")
+                    FileLogger.e("ui", "状态轮询异常：${t.javaClass.simpleName}: ${t.message}", t)
                 }
                 delay(1500)
             }

@@ -236,7 +236,13 @@ class ClashApiClient(val port: Int, private val secret: String) {
         }
     }
 
-    /** GET /traffic → 当前速率 {up, down}（字节/秒） */
+    /**
+     * GET /traffic → 当前速率 {up, down}（字节/秒）。
+     *
+     * 注意：mihomo 的 /traffic 是 chunked 持续流（每秒推送一帧 JSON，永不结束），
+     * 不能用 body.string() 等待流结束，否则会永久阻塞整个 UI 状态轮询。
+     * 只读第一帧后立刻关闭响应，取一帧瞬时速率即可。
+     */
     fun traffic(): JSONObject? {
         return try {
             val req = Request.Builder()
@@ -245,7 +251,9 @@ class ClashApiClient(val port: Int, private val secret: String) {
                 .build()
             client.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) return null
-                JSONObject(r.body?.string().orEmpty())
+                val source = r.body?.source() ?: return null
+                val firstFrame = source.readUtf8Line() ?: return null
+                JSONObject(firstFrame)
             }
         } catch (t: Throwable) {
             null
