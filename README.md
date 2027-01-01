@@ -28,6 +28,7 @@
 - v1.0.7（架构 §9 阶段 6 / 7）：按 FlClash Dashboard 风格重构界面（状态大卡 + 圆形开关与柔和光晕、28dp 连续圆角与四级 surface 分层、状态胶囊、延迟色标、双序列速率图、浮动底部导航、品牌色 SplashScreen）；订阅 `subscription-userinfo` 流量/到期展示、每个订阅独立自动更新开关、ZXing + CameraX 扫码与相册识别导入、口令加密 `.kitebak` 备份恢复（PBKDF2 20 万次 + AES-256-GCM）、开机自动连接开关（默认关闭）、Release R8 混淆与 `docs/HARMONYOS.md`。
 - v1.0.8：修复「代理可用但界面仍显示未连接」——以 mihomo 控制面 `/version` 为权威校正 UI 状态（进程重建 / 服务复用导致内存状态丢失时自动恢复），服务复用时主动同步状态与通知；断开时删除控制面索引并显式 `ParcelFileDescriptor.adoptFd(fd).close()`，避免幽灵 TUN。新增 `VpnStateResolverTest` 单测。
 - v1.0.9：定位并修复 v1.0.6 引入的真正根因——mihomo `GET /traffic` 是永不结束的 chunked 持续流，原 `ClashApiClient.traffic()` 用 `body.string()` 等待流结束，导致 `KiteStore.poll()` 永久阻塞在流量采样、UI 状态再也不刷新（而内核与代理完全正常）。改为只读第一帧 JSON 后立即关闭响应，并新增 `ClashApiClientTrafficTest` 流式回归单测。Android 13 模拟器端到端实测：连接后界面显示「运行中 / 隧道已建立 / AUTO / 130ms」，Chrome 访问 gstatic 经代理出口且速率与今日流量实时更新，切后台再返回状态保持。
+- v1.0.10：补齐架构 §5.6 通知栏实时速率（2 秒节流刷新 `↓ / ↑`，断开即停）与 §5.8 首次连接成功后的华为保活引导弹窗（`keepAliveShown` 只弹一次）；模拟器实测 20 次反复连接/断开无 fd 泄漏。
 
 ## 构建
 

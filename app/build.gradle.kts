@@ -12,8 +12,8 @@ android {
         applicationId = "com.kite.proxy"
         minSdk = 29
         targetSdk = 35
-        versionCode = 27
-        versionName = "1.0.9"
+        versionCode = 28
+        versionName = "1.0.10"
         // 正式包只带 arm64（华为 P70 Pro 等现代设备）；
         // 本地模拟器回归测试时设 KITE_X86_ONLY=1 编 x86_64 测试包，不改变正式产物。
         ndk {

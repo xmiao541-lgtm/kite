@@ -15,14 +15,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -32,8 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kite.proxy.data.prefs.SettingsStore
 import com.kite.proxy.service.KeepAliveHelper
 import com.kite.proxy.service.VpnController
+import com.kite.proxy.service.VpnState
 import com.kite.proxy.ui.KiteStore
 import com.kite.proxy.ui.components.TabIcon
 import com.kite.proxy.ui.home.HomeScreen
@@ -104,6 +110,40 @@ private fun KiteAppContent(
 
     val keepAliveHint = remember {
         if (HuaweiCompat.isHuawei()) KeepAliveHelper.hint(context) else null
+    }
+
+    // 架构 §5.8 / §7.4：首次连接成功后弹一次华为保活引导（仅华为设备且未忽略电池优化）
+    val uiState by KiteStore.ui.collectAsStateWithLifecycle()
+    var showKeepAliveDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.vpnState is VpnState.Connected) {
+        if (uiState.vpnState is VpnState.Connected &&
+            HuaweiCompat.isHuawei() &&
+            !SettingsStore.keepAliveShown &&
+            !KeepAliveHelper.isIgnoringBatteryOptimizations(context)
+        ) {
+            SettingsStore.keepAliveShown = true
+            showKeepAliveDialog = true
+        }
+    }
+    if (showKeepAliveDialog) {
+        AlertDialog(
+            onDismissRequest = { showKeepAliveDialog = false },
+            title = { Text("保活设置建议") },
+            text = {
+                Text(
+                    "当前未忽略电池优化，后台可能被系统冻结导致代理断连。建议允许忽略电池优化，并在「应用启动管理」中关闭自动管理、打开自启动与后台活动。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showKeepAliveDialog = false
+                    KeepAliveHelper.requestIgnoreBattery(context)
+                }) { Text("去设置") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showKeepAliveDialog = false }) { Text("稍后") }
+            },
+        )
     }
 
     Scaffold(

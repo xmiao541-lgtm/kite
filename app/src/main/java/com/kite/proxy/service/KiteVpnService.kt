@@ -20,11 +20,13 @@ import com.kite.proxy.core.ConfigBuilder
 import com.kite.proxy.core.MihomoEngine
 import com.kite.proxy.data.prefs.SettingsStore
 import com.kite.proxy.util.FileLogger
+import com.kite.proxy.util.Formatters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -58,6 +60,7 @@ class KiteVpnService : VpnService() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var notifJob: Job? = null
     private var pfd: ParcelFileDescriptor? = null
 
     /** detachFd() 后内核持有的真实 fd；pfd.close() 不会关闭它，必须显式 Os.close(fd) */
@@ -275,8 +278,25 @@ class KiteVpnService : VpnService() {
         updateNotification("已连接 · 内核 $version")
         FileLogger.i("vpn", "连接成功，内核版本 $version")
 
-        // 5. 连接后出口自检（不阻塞连接流程）
+        // 5. 通知栏实时速率（§5.6：节流 2 秒刷新一次）
+        startTrafficNotification(runtime.port, runtime.secret)
+        // 6. 连接后出口自检（不阻塞连接流程）
         scope.launch { checkEgress(api) }
+    }
+
+    /** 通知栏速率刷新：只读 /traffic 第一帧，2 秒节流；断开时由 doStop 取消。 */
+    private fun startTrafficNotification(port: Int, secret: String) {
+        notifJob?.cancel()
+        val api = ClashApiClient(port, secret)
+        notifJob = scope.launch {
+            while (true) {
+                delay(2000)
+                val t = api.traffic() ?: continue
+                val down = t.optLong("down", 0)
+                val up = t.optLong("up", 0)
+                updateNotification("↓ ${Formatters.rate(down.toDouble())} · ↑ ${Formatters.rate(up.toDouble())}")
+            }
+        }
     }
 
     /** 连接后出口自检：确认 AUTO 选中的节点能访问 Google，并输出连接表验证 TUN 分流。 */
@@ -366,6 +386,8 @@ class KiteVpnService : VpnService() {
     /** 幂等：撤通知 → 关 TUN fd → 后台线程停内核 → 状态置为未连接。不会阻塞主线程。 */
     private fun doStop() {
         removeNotificationNow()
+        notifJob?.cancel()
+        notifJob = null
 
         val needKernelStop = kernelStarted || running
         kernelStarted = false
