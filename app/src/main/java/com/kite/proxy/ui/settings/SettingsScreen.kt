@@ -60,6 +60,7 @@ fun SettingsScreen() {
     val scroll = rememberScrollState()
 
     var theme by remember { mutableStateOf(SettingsStore.theme) }
+    var kernel by remember { mutableStateOf(SettingsStore.kernel) }
     var autoUpdate by remember { mutableStateOf(SettingsStore.autoUpdate) }
     var autoConnect by remember { mutableStateOf(SettingsStore.autoConnectOnBoot) }
     var ignoring by remember { mutableStateOf(KeepAliveHelper.isIgnoringBatteryOptimizations(context)) }
@@ -148,6 +149,35 @@ fun SettingsScreen() {
                     items = listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"),
                     selected = theme,
                     onSelect = { theme = it; SettingsStore.theme = it },
+                )
+            }
+            KiteCardDivider(inset = 16.dp)
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("代理内核", style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (state.vpnState is com.kite.proxy.service.VpnState.Connected)
+                            "运行中 · ${(state.vpnState as com.kite.proxy.service.VpnState.Connected).kernel}"
+                        else "断开后生效",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                SegmentedBar(
+                    items = listOf("auto" to "自动", "mihomo" to "mihomo", "singbox" to "sing-box"),
+                    selected = kernel,
+                    onSelect = {
+                        kernel = it
+                        SettingsStore.kernel = it
+                    },
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "自动：订阅含 sing-box 独有协议（REALITY/OpenVPN 等）时优先 sing-box；含 ssr/mieru 时用 mihomo",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             KiteCardDivider(inset = 16.dp)

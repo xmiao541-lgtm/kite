@@ -59,6 +59,9 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         KiteStore.start(applicationContext)
+        // 必须在 setContent 之前注册：onActivityStarted 早于 Compose 首次组合派发，
+        // 放在 setContent 里会漏掉首次前台事件，导致 foreground 永远为 false（轮询降为 30s）
+        com.kite.proxy.util.MainActivityLifecycleBridge.attach(this)
         setContent {
             val uiState by KiteStore.ui.collectAsStateWithLifecycle()
             val dark = uiState.theme == "dark" ||

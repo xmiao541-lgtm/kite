@@ -1,6 +1,6 @@
 # Kite
 
-基于 [mihomo](https://github.com/MetaCubeX/mihomo) 的 Android 代理客户端：Kotlin + Jetpack Compose + Material 3，`VpnService` + TUN 全局代理，无需 root。优先适配 arm64 与华为 HarmonyOS 4.2（P70 Pro 实测）。
+基于 [mihomo](https://github.com/MetaCubeX/mihomo) 与 [sing-box](https://github.com/SagerNet/sing-box) 双内核的 Android 代理客户端：Kotlin + Jetpack Compose + Material 3，`VpnService` + TUN 全局代理，无需 root。优先适配 arm64 与华为 HarmonyOS 4.2（P70 Pro 实测）。
 
 设计稿见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，构建说明见 [docs/BUILD.md](docs/BUILD.md)，APK 见 [Releases](https://github.com/xmiao541-lgtm/kite/releases)。
 
@@ -29,6 +29,14 @@
 - v1.0.8：修复「代理可用但界面仍显示未连接」——以 mihomo 控制面 `/version` 为权威校正 UI 状态（进程重建 / 服务复用导致内存状态丢失时自动恢复），服务复用时主动同步状态与通知；断开时删除控制面索引并显式 `ParcelFileDescriptor.adoptFd(fd).close()`，避免幽灵 TUN。新增 `VpnStateResolverTest` 单测。
 - v1.0.9：定位并修复 v1.0.6 引入的真正根因——mihomo `GET /traffic` 是永不结束的 chunked 持续流，原 `ClashApiClient.traffic()` 用 `body.string()` 等待流结束，导致 `KiteStore.poll()` 永久阻塞在流量采样、UI 状态再也不刷新（而内核与代理完全正常）。改为只读第一帧 JSON 后立即关闭响应，并新增 `ClashApiClientTrafficTest` 流式回归单测。Android 13 模拟器端到端实测：连接后界面显示「运行中 / 隧道已建立 / AUTO / 130ms」，Chrome 访问 gstatic 经代理出口且速率与今日流量实时更新，切后台再返回状态保持。
 - v1.0.10：补齐架构 §5.6 通知栏实时速率（2 秒节流刷新 `↓ / ↑`，断开即停）与 §5.8 首次连接成功后的华为保活引导弹窗（`keepAliveShown` 只弹一次）；模拟器实测 20 次反复连接/断开无 fd 泄漏。
+
+## v1.0.14：双内核 + 体验/电量/体积优化
+
+- **双内核**：`mihomo 1.10.0` + `sing-box 1.14.13` 合并为单个 gomobile AAR（一套 `go.Seq` / `libgojni.so`）；设置页可选「自动 / mihomo / sing-box」。自动模式按节点协议分流：含 `openvpn/openconnect/tailscale` 等 sing-box 独有协议时选 sing-box；含 `ssr/mieru/juicity/h3` 等 mihomo 协议时选 mihomo；其余默认 mihomo。
+- **配置与控制面**：`SingBoxConfigBuilder` 将 Clash YAML 平移为 sing-box JSON（1.14 DNS fakeip 段、clash_api、路由规则、策略组）；双内核共用 `files/mihomo/api.json` 与 `groups.json`（含 `kernel` 字段），UI 与控制面代码统一复用。
+- **界面**：首页实时连接迷你列表、订阅信息卡（已用/总量 + 到期日）、节点协议徽章 + 国旗语义 + 延迟三级色标（`<200` 绿 / `<500` 黄 / `≥500` 红）、订阅文件导入。
+- **电量**：前台 1.5s 全量轮询，后台连接中 20s 仅查 `/traffic`，后台未连接 30s；通知栏速率刷新 2s → 10s；修复前台生命周期桥注册过晚导致始终 30s 轮询的问题。
+- **体积**：release 仅 arm64；R8 保留 `kitecore/libbox/go` JNI 绑定类；移除未使用组件与旧内核 AAR，单测与模拟器双内核全流程实测通过。
 
 ## 构建
 

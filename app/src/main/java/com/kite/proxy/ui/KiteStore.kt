@@ -63,7 +63,7 @@ data class GroupItem(
     val isEntry: Boolean,
 )
 
-private data class GroupLayout(val entry: String, val groups: List<String>, val nodes: List<String>)
+private data class GroupLayout(val entry: String, val groups: List<String>, val nodes: List<String>, val kernel: String = "mihomo")
 
 data class KiteUiState(
     val vpnState: VpnState = VpnState.Disconnected,
@@ -105,6 +105,19 @@ object KiteStore {
     private val delayMap = HashMap<String, Int>()
     private val delayLock = Any()
 
+    /** 界面是否在前台：后台时轮询大幅降频（省电，§电量优化） */
+    @Volatile
+    private var foreground = false
+
+    /** MainActivity / 生命周期注册前后台切换；进入前台后立即触发一次全量轮询 */
+    fun setForeground(v: Boolean) {
+        val was = foreground
+        foreground = v
+        if (v && !was) {
+            scope.launch { runCatching { poll() } }
+        }
+    }
+
     fun start(context: Context) {
         appCtx = context.applicationContext
         _ui.update { it.copy(profiles = SettingsStore.list(), mode = SettingsStore.mode, theme = SettingsStore.theme) }
@@ -112,11 +125,20 @@ object KiteStore {
         pollJob = scope.launch {
             while (true) {
                 try {
-                    poll()
+                    // 自适应轮询：前台 1.5s 全量；后台连接中 20s 只查流量（省电）；后台未连接 30s
+                    val connected = _ui.value.vpnState is VpnState.Connected
+                    val light = !foreground && connected
+                    poll(light)
+                    delay(
+                        when {
+                            foreground -> 1500L
+                            light -> 20_000L
+                            else -> 30_000L
+                        }
+                    )
                 } catch (t: Throwable) {
                     FileLogger.e("ui", "状态轮询异常：${t.javaClass.simpleName}: ${t.message}", t)
                 }
-                delay(1500)
             }
         }
     }
@@ -143,19 +165,46 @@ object KiteStore {
                 entry = jo.optString("entry").ifBlank { "PROXY" },
                 groups = (0 until (groups?.length() ?: 0)).mapNotNull { groups?.optString(it) },
                 nodes = (0 until (nodes?.length() ?: 0)).mapNotNull { nodes?.optString(it) },
+                kernel = jo.optString("kernel").ifBlank { "mihomo" },
             )
         }.getOrNull()
     }
 
-    private suspend fun poll() {
+    /**
+     * 轮询内核状态。
+     * light=true（后台省电模式）：只查 /traffic 维持速率与日流量统计，跳过 proxies/connections/configs。
+     * 回到前台的第一拍会以全量模式执行（setForeground 触发）。
+     */
+    private suspend fun poll(light: Boolean = false) {
         val ctx = appCtx ?: return
         val rawState = VpnController.state.value
         val api = apiClient()
-        val coreVersion = api?.version()
-        val state = reconciledVpnState(rawState, coreVersion, api?.port ?: 0)
+        val coreVersion = if (light) null else api?.version()
+        val state = reconciledVpnState(rawState, coreVersion, api?.port ?: 0, readLayout(ctx)?.kernel ?: "mihomo")
         if (state != rawState && state is VpnState.Connected) {
             VpnController.update(state)
             FileLogger.i("ui", "状态已按控制面校正：已连接（内核 ${state.version}，端口 ${state.port}）")
+        }
+
+        if (light) {
+            // 轻量轮询：只读一帧流量
+            val traffic = api?.traffic()
+            val up = traffic?.optLong("up", 0) ?: 0
+            val down = traffic?.optLong("down", 0) ?: 0
+            val (todayUp, todayDown) = DailyTrafficStore.sample(up, down)
+            _ui.update { prev ->
+                prev.copy(
+                    upRate = up,
+                    downRate = down,
+                    upTotal = traffic?.optLong("upTotal", prev.upTotal) ?: prev.upTotal,
+                    downTotal = traffic?.optLong("downTotal", prev.downTotal) ?: prev.downTotal,
+                    todayUp = todayUp,
+                    todayDown = todayDown,
+                    speedHistory = (prev.speedHistory + down.toInt()).takeLast(60),
+                    upHistory = (prev.upHistory + up.toInt()).takeLast(60),
+                )
+            }
+            return
         }
 
         // 内核日志每轮都读（连接失败时也能看到原因）

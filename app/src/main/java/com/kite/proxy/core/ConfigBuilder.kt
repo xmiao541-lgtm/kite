@@ -58,6 +58,9 @@ object ConfigBuilder {
         "expire", "renew", "traffic", "subscribe", "invite",
     )
 
+    /** sing-box 生成器与单测共用；只读 */
+    val INFO_NODE_KEYWORDS_FOR_TESTS: List<String> = INFO_NODE_KEYWORDS
+
     private fun isInfoNode(name: String): Boolean {
         val low = name.lowercase()
         return INFO_NODE_KEYWORDS.any { low.contains(it) }
@@ -133,6 +136,9 @@ object ConfigBuilder {
         "huawei.com", "hicloud.com", "honor.com", "oppo.com", "vivo.com", "realme.com",
         "alibaba.com", "1688.com", "cainiao.com", "ele.me", "mgtv.com", "le.com",
     )
+
+    /** sing-box 生成器与单测共用；只读 */
+    val CN_DOMAINS: List<String> = CN_DOMAIN_SUFFIXES
 
     private data class KeptGroup(val name: String, val type: String, val map: Map<String, Any?>)
 
@@ -398,6 +404,7 @@ object ConfigBuilder {
             put("entry", entryGroup)
             put("groups", JSONArray(groupOrder))
             put("nodes", JSONArray(nodeNames))
+            put("kernel", "mihomo")
         }
         File(dir, "groups.json").writeText(layout.toString())
         FileLogger.i("cfg", "配置已生成：规则 ${rules.size} 条，TUN stack=$selectedStack，DNS=$dnsMode(fake-ip=$fakeIp)，入口组 $entryGroup（共 ${finalGroups.size} 个策略组）")

@@ -1,7 +1,9 @@
-# gomobile 生成的类（kitecore.Kitecore / go.*）通过 JNI 调 Go，不能被裁掉或改名
+# gomobile 合并绑定生成的类（kitecore.Kitecore / libbox.* / go.*）通过 JNI 调 Go，不能被裁掉或改名
 -keep class kitecore.** { *; }
+-keep class libbox.** { *; }
 -keep class go.** { *; }
 -keep interface kitecore.** { *; }
+-keep interface libbox.** { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }

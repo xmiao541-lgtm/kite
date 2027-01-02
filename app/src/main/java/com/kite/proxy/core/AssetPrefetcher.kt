@@ -61,6 +61,31 @@ object AssetPrefetcher {
         }
     }
 
+    /** sing-box 规则集（.srs）：geosite-cn + geoip-cn；失败降级为内置国内域名直连 */
+    private val SRS_BASES = listOf(
+        "https://testingcf.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/release/",
+        "https://github.com/SagerNet/sing-geosite/releases/latest/download/",
+    )
+    private val SRS_GEOIP_BASES = listOf(
+        "https://testingcf.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/release/",
+        "https://github.com/SagerNet/sing-geoip/releases/latest/download/",
+    )
+
+    fun prepareSrs(homeDir: File) {
+        val geosite = File(homeDir, "geosite-cn.srs")
+        if (!(geosite.exists() && geosite.length() > 1000)) {
+            for (base in SRS_BASES) {
+                if (download(base + "geosite-cn.srs", geosite, minBytes = 1000)) break
+            }
+        }
+        val geoip = File(homeDir, "geoip-cn.srs")
+        if (!(geoip.exists() && geoip.length() > 1000)) {
+            for (base in SRS_GEOIP_BASES) {
+                if (download(base + "geoip-cn.srs", geoip, minBytes = 1000)) break
+            }
+        }
+    }
+
     private fun download(url: String, dest: File, minBytes: Long): Boolean {
         return try {
             val req = Request.Builder().url(url).header("User-Agent", "clash.meta").build()

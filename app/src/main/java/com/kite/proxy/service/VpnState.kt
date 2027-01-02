@@ -4,7 +4,7 @@ package com.kite.proxy.service
 sealed interface VpnState {
     data object Disconnected : VpnState
     data object Connecting : VpnState
-    data class Connected(val version: String, val port: Int) : VpnState
+    data class Connected(val version: String, val port: Int, val kernel: String = "mihomo") : VpnState
     data class Error(val message: String) : VpnState
 }
 
@@ -15,9 +15,9 @@ sealed interface VpnState {
  * 而 Go 内核与 TUN 仍在前台服务里正常运行，导致「国外网站能访问，但界面显示未连接」。
  * 只要 /version 返回 200，就必须显示已连接；已连接时则容忍单次探测抖动，避免 UI 闪烁。
  */
-fun reconciledVpnState(current: VpnState, coreVersion: String?, port: Int): VpnState =
+fun reconciledVpnState(current: VpnState, coreVersion: String?, port: Int, kernel: String = "mihomo"): VpnState =
     when {
         current is VpnState.Connected -> current
-        coreVersion != null -> VpnState.Connected(coreVersion, port)
+        coreVersion != null -> VpnState.Connected(coreVersion, port, kernel)
         else -> current
     }

@@ -181,28 +181,6 @@ class ClashApiClient(val port: Int, private val secret: String) {
         }
     }
 
-    /**
-     * 触发一次健康检查（mihomo 的 /proxies/{name}/healthcheck）。
-     * 注意：mihomo v1.19 对分组调用该端点会返回 404，
-     * 所以只对叶子节点使用；判断链路是否真通请用 delay()。
-     */
-    fun healthCheck(name: String): Boolean {
-        return try {
-            val url = "http://127.0.0.1:$port/proxies/".toHttpUrl().newBuilder()
-                .addPathSegment(name)
-                .addPathSegment("healthcheck")
-                .build()
-            val request = Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer $secret")
-                .build()
-            client.newCall(request).execute().use { response -> response.isSuccessful }
-        } catch (t: Throwable) {
-            FileLogger.w("api", "健康检查「$name」异常：${t.javaClass.simpleName}: ${t.message}")
-            false
-        }
-    }
-
     /** GET /configs → 当前模式等运行时配置 */
     fun configs(): JSONObject? {
         return try {

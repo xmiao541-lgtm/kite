@@ -12,8 +12,8 @@ android {
         applicationId = "com.kite.proxy"
         minSdk = 29
         targetSdk = 35
-        versionCode = 31
-        versionName = "1.0.13"
+        versionCode = 32
+        versionName = "1.0.14"
         // 正式包只带 arm64（华为 P70 Pro 等现代设备）；
         // 本地模拟器回归测试时设 KITE_X86_ONLY=1 编 x86_64 测试包，不改变正式产物。
         ndk {
@@ -73,6 +73,11 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        // 双内核 .so 很大（libclash ~70MB + libbox ~50MB）：APK 内压缩存储，
+        // 安装时解压，显著减小下载体积
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 
@@ -97,6 +102,8 @@ dependencies {
     implementation(libs.androidx.camera.view)
     // 内核：由 native/core 经 gomobile bind 生成（CI 或本地脚本产出，不入库）
     implementation(files("libs/libclash.aar"))
+    // 双内核走单个 gomobile bind（kitecore + sing-box/experimental/libbox），一个 .so、一套 go.* 绑定类；
+    // 两个独立 AAR 无法共存：go.Seq 的 JNI 胶水初始化（Java_go_Seq_init）只能绑定到一个库。
     implementation(libs.androidx.compose.ui.tooling.preview)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)

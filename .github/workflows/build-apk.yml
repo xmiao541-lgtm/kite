@@ -22,7 +22,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.26'
           cache: false
 
       # runner 自带 Android SDK（$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager），
@@ -37,16 +37,16 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           ls "$ANDROID_HOME/ndk/27.2.12479018" | head -5
 
-      # 内核 AAR 只在 native/core/*.go 或 go.mod 变化时才需要重编（约 3 分钟）。
+      # 双内核 AAR 只在 native/core/*.go 或 go.mod 变化时才需要重编（sing-box 全量编译约 8-15 分钟）。
       # 只改 Kotlin 时命中缓存，省掉整个 gomobile 编译。
-      - name: Cache mihomo core AAR
+      - name: Cache dual-kernel core AAR
         id: core-cache
         uses: actions/cache@v4
         with:
           path: app/libs/libclash.aar
-          key: libclash-aar-${{ runner.os }}-${{ hashFiles('native/core/*.go', 'native/core/go.mod', 'native/core/go.sum') }}
+          key: libclash-aar-${{ runner.os }}-${{ hashFiles('native/core/*.go', 'native/core/go.mod', 'native/core/go.sum', 'native/core/third_party/sing-box/**') }}
 
-      - name: Build mihomo core (libclash.aar)
+      - name: Build dual-kernel core (libclash.aar: mihomo + sing-box)
         if: steps.core-cache.outputs.cache-hit != 'true'
         run: |
           set -e
@@ -62,12 +62,19 @@ jobs:
           go mod tidy
           # -tags cmfa 让 mihomo 的 listener/sing_tun 走 server_notandroid.go 的空 buildAndroidRules，
           # 避免普通 App 读取 /data/system/packages.xml 被拒（Permission denied）导致 TUN listener 启动失败。
-          # with_gvisor 是 tun.stack=mixed/gvisor 必需的编译标签，缺了会报
-          # "gVisor is not included in this build, rebuild with -tags with_gvisor"。
-          # dialer.DefaultSocketHook 仍由 kitecore 注入 VpnService.protect。
-          gomobile bind -v -tags "cmfa with_gvisor" -target=android/arm64 -androidapi 29 \
-            -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" \
-            -o ../../app/libs/libclash.aar .
+          # with_gvisor 是 tun.stack=mixed/gvisor 必需的编译标签。
+          # sing-box 侧：with_clash_api 提供 REST 控制面（Kite 控制层复用的 /version /proxies /traffic），
+          # with_quic（hysteria2/tuic）、with_utls+vless reality、with_wireguard、with_dhcp、with_conntrack、
+          # with_grpc、with_openvpn、with_openconnect；http2legacy/badlinkname/tfogo_checklinkname0
+          # 为 sing-box 官方 Android 构建默认标签（release/DEFAULT_BUILD_TAGS）。
+          # -checklinkname=0 必需：libbox 的 pidfd_android.go 通过 go:linkname 引用 os.checkPidfdOnce，
+          # Go 1.23+ 链接器默认禁止该内部符号引用（sing-box 官方 release/LDFLAGS 同样带此参数）。
+          # 双内核必须绑进同一个 .so：两个 gomobile AAR 各带一套 go.Seq，其 JNI 胶水初始化
+          # （Java_go_Seq_init）在 Java 层只能绑定一个库，分开打包必有一边 UnsatisfiedLinkError。
+          gomobile bind -v -tags "cmfa with_gvisor with_clash_api with_quic with_utls with_wireguard with_dhcp with_conntrack with_grpc with_openvpn with_openconnect http2legacy badlinkname tfogo_checklinkname0" \
+            -target=android/arm64 -androidapi 29 \
+            -ldflags="-s -w -checklinkname=0 -X github.com/sagernet/sing-box/constant.Version=1.14.13 -extldflags=-Wl,-z,max-page-size=16384" \
+            -o ../../app/libs/libclash.aar . github.com/sagernet/sing-box/experimental/libbox
           ls -lh ../../app/libs/libclash.aar
 
       - name: Setup Gradle

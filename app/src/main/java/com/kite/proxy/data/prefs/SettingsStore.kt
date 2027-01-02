@@ -51,6 +51,7 @@ object SettingsStore {
     private const val KEY_CUSTOM_DNS = "custom_dns"
     private const val KEY_FAKE_IP = "fake_ip"
     private const val KEY_BOOT_AUTO = "boot_auto_connect"
+    private const val KEY_KERNEL = "proxy_kernel"
 
     @Volatile
     private var ctx: Context? = null
@@ -174,6 +175,11 @@ object SettingsStore {
     var tunStack: String
         get() = prefs().getString(KEY_STACK, "mixed") ?: "mixed"
         set(v) { prefs().edit().putString(KEY_STACK, v).apply() }
+
+    /** 代理内核：auto（按订阅协议自动选）/ mihomo / singbox */
+    var kernel: String
+        get() = prefs().getString(KEY_KERNEL, "auto") ?: "auto"
+        set(v) { prefs().edit().putString(KEY_KERNEL, v).apply() }
 
     var testUrl: String
         get() = prefs().getString(KEY_TEST_URL, "https://www.gstatic.com/generate_204")

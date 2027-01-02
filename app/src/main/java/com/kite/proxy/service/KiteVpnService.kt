@@ -17,7 +17,11 @@ import com.kite.proxy.R
 import com.kite.proxy.core.AssetPrefetcher
 import com.kite.proxy.core.ClashApiClient
 import com.kite.proxy.core.ConfigBuilder
+import com.kite.proxy.core.KernelSelector
 import com.kite.proxy.core.MihomoEngine
+import com.kite.proxy.core.SingBoxConfigBuilder
+import com.kite.proxy.core.SingBoxEngine
+import com.kite.proxy.core.SingBoxPlatform
 import com.kite.proxy.data.prefs.SettingsStore
 import com.kite.proxy.util.FileLogger
 import com.kite.proxy.util.Formatters
@@ -63,7 +67,13 @@ class KiteVpnService : VpnService() {
     private var notifJob: Job? = null
     private var pfd: ParcelFileDescriptor? = null
 
-    /** detachFd() 后内核持有的真实 fd；pfd.close() 不会关闭它，必须显式 Os.close(fd) */
+    /** 当前使用的内核（连接时决定；双内核 §改造） */
+    private var engine = KernelSelector.MIHOMO
+
+    /** sing-box 平台实现（openTun 产出的 pfd 由它持有） */
+    private var singBoxPlatform: SingBoxPlatform? = null
+
+    /** detachFd() 后内核持有的真实 fd；pfd.close() 不会关闭它，必须显式 Os.close(fd)（mihomo 路径） */
     private var tunFd = -1
 
     /** 已连接（控制面就绪） */
@@ -156,10 +166,12 @@ class KiteVpnService : VpnService() {
                 } else if (running) {
                     // 服务被复用但 VpnController 状态丢失（进程重建 / START_STICKY 恢复）：
                     // 以控制面为准重新同步，避免「能上网但界面显示未连接」。
+                    // 内核从 groups.json 恢复（进程重建后 engine 字段会回到默认值）
+                    engine = lastEngineFromLayout()
                     val api = apiClientFromFiles()
                     val v = api?.version()
                     if (v != null) {
-                        VpnController.update(VpnState.Connected(v, api.port))
+                        VpnController.update(VpnState.Connected(v, api.port, engine))
                         updateNotification("已连接 · 内核 $v")
                     }
                 }
@@ -177,14 +189,16 @@ class KiteVpnService : VpnService() {
         }.getOrNull()
     }
 
+    /** 从 groups.json 恢复上一次连接使用的内核（进程重建时 engine 字段不可靠） */
+    private fun lastEngineFromLayout(): String {
+        return runCatching {
+            val f = File(filesDir, "mihomo/groups.json")
+            if (f.exists()) org.json.JSONObject(f.readText()).optString("kernel") else ""
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: KernelSelector.MIHOMO
+    }
+
     private suspend fun connect() {
         VpnController.update(VpnState.Connecting)
-
-        // 0. 清理可能残留的内核状态（上次连接失败/异常退出时）
-        try {
-            MihomoEngine.stop()
-        } catch (_: Throwable) {
-        }
 
         val source = SettingsStore.activeContent {
             val f = File(filesDir, "probe-source.yaml")
@@ -193,6 +207,23 @@ class KiteVpnService : VpnService() {
         if (source.isBlank()) {
             error("还没有订阅：请先在「订阅」页添加订阅链接或粘贴配置")
         }
+
+        // 双内核：按用户设置（auto/mihomo/singbox）与订阅协议类型选择
+        engine = KernelSelector.resolve(SettingsStore.kernel, source)
+        FileLogger.i("vpn", "本次连接使用内核：$engine")
+
+        if (engine == KernelSelector.SINGBOX) connectSingBox(source) else connectMihomo(source)
+    }
+
+    /** mihomo 路径（原有流程不变） */
+    private suspend fun connectMihomo(source: String) {
+        // 0. 清理可能残留的内核状态（上次连接失败/异常退出时）
+        try {
+            MihomoEngine.stop()
+        } catch (_: Throwable) {
+        }
+        runCatching { SingBoxEngine.stop() }
+
         val ipv6 = SettingsStore.ipv6
         val stack = SettingsStore.tunStack
         val home = File(filesDir, "mihomo").apply { mkdirs() }
@@ -216,19 +247,7 @@ class KiteVpnService : VpnService() {
         }
         // 与 FlClash / ClashMetaForAndroid 一致：本 App 不排除出 VPN，
         // 内核出站 socket 由 dialer.DefaultSocketHook → VpnService.protect(fd) 标记绕过 TUN。
-        when (SettingsStore.appProxyMode) {
-            "allow" -> {
-                (SettingsStore.allowedApps + packageName).forEach {
-                    runCatching { builder.addAllowedApplication(it) }
-                }
-            }
-            "deny" -> {
-                (SettingsStore.deniedApps - packageName).forEach {
-                    runCatching { builder.addDisallowedApplication(it) }
-                }
-            }
-            else -> Unit
-        }
+        applyPerApp(builder)
 
         val newPfd = builder.establish() ?: error("VPN 授权被拒绝，或已有其他 VPN 正在运行")
         val fd = newPfd.detachFd()
@@ -262,7 +281,75 @@ class KiteVpnService : VpnService() {
         FileLogger.i("vpn", "mihomo 已启动（${MihomoEngine.protectStats()}），开始探测 /version（最多 10 秒）")
 
         // 4. 等控制面就绪（最多 10 秒）
-        val api = ClashApiClient(runtime.port, runtime.secret)
+        awaitControlPlane(runtime.port, runtime.secret)
+        running = true
+        val version = apiClientFromFiles()?.version().orEmpty().ifBlank { "mihomo" }
+        VpnController.update(VpnState.Connected(version, runtime.port, KernelSelector.MIHOMO))
+        updateNotification("已连接 · 内核 $version")
+        FileLogger.i("vpn", "连接成功，内核版本 $version")
+
+        // 5. 通知栏实时速率（§5.6：10 秒节流，§电量优化）
+        startTrafficNotification(runtime.port, runtime.secret)
+        // 6. 连接后出口自检（不阻塞连接流程）
+        scope.launch { checkEgress(apiClientFromFiles() ?: return@launch) }
+    }
+
+    /** sing-box 路径：TUN 由内核 openTun 回调建立（控制反转） */
+    private suspend fun connectSingBox(source: String) {
+        // 0. 清理残留
+        runCatching { MihomoEngine.stop() }
+        SingBoxEngine.stop()
+        singBoxPlatform?.closeTun()
+        singBoxPlatform = null
+
+        val ipv6 = SettingsStore.ipv6
+        val stack = SettingsStore.tunStack
+        val home = File(filesDir, "singbox").apply { mkdirs() }
+        // srs 规则集预取（TUN 建立前；失败降级为内置国内域名直连）
+        AssetPrefetcher.prepareSrs(home)
+
+        // 1. 生成 sing-box JSON 配置（不含 TUN fd；openTun 回调时建立）
+        val runtime = SingBoxConfigBuilder.build(
+            sourceYaml = source,
+            homeDir = home.absolutePath,
+            ipv6 = ipv6,
+            stack = stack,
+            testUrl = SettingsStore.testUrl,
+            dnsMode = SettingsStore.dnsMode,
+            customDns = SettingsStore.customDns,
+            fakeIp = SettingsStore.fakeIp,
+        )
+        FileLogger.i("vpn", "sing-box 配置已生成：${runtime.nodeCount} 个节点（控制端口 ${runtime.port}）")
+        SettingsStore.lastConnected = true
+
+        // 2. 初始化并启动内核（StartOrReloadService 内部回调 openTun 完成 VPN 隧道建立）
+        SingBoxEngine.setup(this)
+        val platform = SingBoxPlatform(this)
+        singBoxPlatform = platform
+        SingBoxEngine.start(
+            configJson = File(runtime.configPath).readText(),
+            platform = platform,
+            context = this,
+        )
+        kernelStarted = true
+        FileLogger.i("vpn", "sing-box 已启动，开始探测 /version（最多 10 秒）")
+
+        // 3. 等控制面就绪（sing-box clash_api 与 mihomo REST 兼容）
+        awaitControlPlane(runtime.port, runtime.secret)
+        running = true
+        val version = ClashApiClient(runtime.port, runtime.secret).version()
+            ?: SingBoxEngine.version().ifBlank { "sing-box" }
+        VpnController.update(VpnState.Connected(version, runtime.port, KernelSelector.SINGBOX))
+        updateNotification("已连接 · 内核 $version")
+        FileLogger.i("vpn", "连接成功，内核版本 $version")
+
+        // 4. 通知栏速率 + 出口自检
+        startTrafficNotification(runtime.port, runtime.secret)
+        scope.launch { checkEgress(ClashApiClient(runtime.port, runtime.secret)) }
+    }
+
+    private suspend fun awaitControlPlane(port: Int, secret: String) {
+        val api = ClashApiClient(port, secret)
         var version: String? = null
         for (i in 0 until 50) {
             version = api.version()
@@ -270,27 +357,34 @@ class KiteVpnService : VpnService() {
             delay(200)
         }
         if (version == null) {
-            error("内核启动超时：10 秒内控制面未就绪，请查看日志（files/mihomo/logs/core.log）")
+            error("内核启动超时：10 秒内控制面未就绪，请查看日志（files/ 下的 core.log）")
         }
-
-        running = true
-        VpnController.update(VpnState.Connected(version, runtime.port))
-        updateNotification("已连接 · 内核 $version")
-        FileLogger.i("vpn", "连接成功，内核版本 $version")
-
-        // 5. 通知栏实时速率（§5.6：节流 2 秒刷新一次）
-        startTrafficNotification(runtime.port, runtime.secret)
-        // 6. 连接后出口自检（不阻塞连接流程）
-        scope.launch { checkEgress(api) }
     }
 
-    /** 通知栏速率刷新：只读 /traffic 第一帧，2 秒节流；断开时由 doStop 取消。 */
+    /** VpnService.Builder 的分应用代理（两个内核共用同一份设置） */
+    private fun applyPerApp(builder: Builder) {
+        when (SettingsStore.appProxyMode) {
+            "allow" -> {
+                (SettingsStore.allowedApps + packageName).forEach {
+                    runCatching { builder.addAllowedApplication(it) }
+                }
+            }
+            "deny" -> {
+                (SettingsStore.deniedApps - packageName).forEach {
+                    runCatching { builder.addDisallowedApplication(it) }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /** 通知栏速率刷新：只读 /traffic 第一帧，10 秒节流（§电量优化：2s→10s）；断开时由 doStop 取消。 */
     private fun startTrafficNotification(port: Int, secret: String) {
         notifJob?.cancel()
         val api = ClashApiClient(port, secret)
         notifJob = scope.launch {
             while (true) {
-                delay(2000)
+                delay(10_000)
                 val t = api.traffic() ?: continue
                 val down = t.optLong("down", 0)
                 val up = t.optLong("up", 0)
@@ -424,12 +518,22 @@ class KiteVpnService : VpnService() {
             kernelStopping.set(true)
             Thread({
                 try {
-                    MihomoEngine.stop()
-                    FileLogger.i("vpn", "内核已停止")
+                    when (engine) {
+                        KernelSelector.SINGBOX -> {
+                            SingBoxEngine.stop()
+                            // sing-box：fd 由 platform 持有的 pfd 管理，closeService 后统一关闭
+                            singBoxPlatform?.closeTun()
+                            singBoxPlatform = null
+                        }
+                        else -> {
+                            MihomoEngine.stop()
+                        }
+                    }
+                    FileLogger.i("vpn", "内核已停止（$engine）")
                 } catch (t: Throwable) {
                     FileLogger.e("vpn", "停止内核失败", t)
                 } finally {
-                    // 注意：fd 交给内核后由 mihomo 在 Shutdown 时自己关闭。
+                    // 注意（mihomo）：fd 交给内核后由 mihomo 在 Shutdown 时自己关闭。
                     // 这里绝对不能再 ParcelFileDescriptor.adoptFd(fd).close()：
                     // 该 fd 仍带 fdsan 所有权标记，adoptFd 会触发 fdsan abort（SIGABRT），
                     // 表现就是「点断开连接时 App 闪退」（Android 13 模拟器已复现并抓到堆栈）。

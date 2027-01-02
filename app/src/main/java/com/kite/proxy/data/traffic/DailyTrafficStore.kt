@@ -85,12 +85,4 @@ object DailyTrafficStore {
         val v = days[todayKey()] ?: longArrayOf(0, 0)
         v[0] to v[1]
     }
-
-    /** 最近 n 天 (date, up, down)，由旧到新。 */
-    fun recent(n: Int): List<Triple<String, Long, Long>> = synchronized(lock) {
-        days.keys.sorted().takeLast(n).map { k ->
-            val v = days[k] ?: longArrayOf(0, 0)
-            Triple(k, v[0], v[1])
-        }
-    }
 }
