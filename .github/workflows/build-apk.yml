@@ -46,7 +46,7 @@ jobs:
           path: app/libs/libclash.aar
           key: libclash-aar-${{ runner.os }}-${{ hashFiles('native/core/*.go', 'native/core/go.mod', 'native/core/go.sum', 'native/core/third_party/sing-box/**') }}
 
-      - name: Build dual-kernel core (libclash.aar: mihomo + sing-box)
+      - name: "Build dual-kernel core (libclash.aar: mihomo + sing-box)"
         if: steps.core-cache.outputs.cache-hit != 'true'
         run: |
           set -e
