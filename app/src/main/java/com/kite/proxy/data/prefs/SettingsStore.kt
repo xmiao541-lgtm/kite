@@ -266,6 +266,28 @@ object SettingsStore {
         return changed
     }
 
+    /** 编辑已有订阅的链接/名称并替换内容，保留 id、autoUpdate 与当前选中状态 */
+    fun updateSourceUrl(
+        id: String,
+        name: String,
+        sourceUrl: String,
+        content: String,
+        nodeCount: Int,
+        userInfo: String? = null,
+    ): ProfileMeta? {
+        val existing = list().firstOrNull { it.id == id } ?: return null
+        File(profileDir(), "$id.enc").writeText(KeystoreCipher.encrypt(content))
+        val updated = existing.copy(
+            name = name.ifBlank { existing.name },
+            urlEnc = KeystoreCipher.encrypt(sourceUrl),
+            updatedAt = System.currentTimeMillis(),
+            nodeCount = nodeCount,
+            userInfo = userInfo ?: existing.userInfo,
+        )
+        writeList(list().map { if (it.id == id) updated else it })
+        return updated
+    }
+
     fun setProfileAutoUpdate(id: String, enabled: Boolean) {
         writeList(list().map { if (it.id == id) it.copy(autoUpdate = enabled) else it })
     }

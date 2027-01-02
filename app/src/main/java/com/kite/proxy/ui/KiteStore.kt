@@ -484,6 +484,52 @@ object KiteStore {
 
     suspend fun updateProfile(id: String): String? = refreshProfile(id).error
 
+    /** 读取订阅明文链接（用于编辑/复制/导出；元数据里的 urlEnc 是 Keystore 加密的） */
+    fun profileUrl(id: String): String = runCatching {
+        SettingsStore.load(id)?.sourceUrl.orEmpty()
+    }.getOrDefault("")
+
+    /** 编辑订阅链接与名称，并立即按新链接拉取更新；返回错误信息（null = 成功） */
+    suspend fun editProfileUrl(id: String, name: String, rawUrl: String): String? = withContext(Dispatchers.IO) {
+        val url = rawUrl.trim()
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
+            return@withContext "请输入以 http:// 或 https:// 开头的订阅链接"
+        }
+        if (SettingsStore.list().none { it.id == id }) return@withContext "订阅不存在"
+        try {
+            val fetched = SubscriptionFetcher.fetch(url)
+            val yaml = SubscriptionParser.toYaml(fetched.raw)
+            val count = SubscriptionParser.nodeCount(yaml)
+            if (count == 0) return@withContext "新链接没有解析到代理节点"
+            val finalName = name.ifBlank { fetched.title ?: url.substringAfter("://").substringBefore('/').take(40) }
+            val meta = SettingsStore.updateSourceUrl(id, finalName, url, yaml, count, fetched.info?.toJson())
+                ?: return@withContext "订阅不存在"
+            if (SettingsStore.activeId() == id) {
+                appCtx?.let { File(it.filesDir, "probe-source.yaml").writeText(yaml) }
+            }
+            FileLogger.i("ui", "已编辑订阅链接「${meta.name}」，$count 个节点")
+            _ui.update { it.copy(profiles = SettingsStore.list()) }
+            null
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FileLogger.w("ui", "编辑订阅链接失败：${t.message}")
+            t.message ?: "拉取订阅失败"
+        }
+    }
+
+    /** 导出全部订阅链接：每行一条，注释保留订阅名 */
+    fun exportSubscriptionLinks(): String {
+        val lines = mutableListOf("# Kite 订阅链接导出")
+        for (meta in SettingsStore.list()) {
+            val url = profileUrl(meta.id)
+            if (url.isNotBlank()) {
+                lines += "# ${meta.name}"
+                lines += url
+            }
+        }
+        return lines.joinToString("\n") + "\n"
+    }
+
     fun setProfileAutoUpdate(id: String, enabled: Boolean) = scope.launch {
         SettingsStore.setProfileAutoUpdate(id, enabled)
         _ui.update { it.copy(profiles = SettingsStore.list()) }

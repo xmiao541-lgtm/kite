@@ -1,9 +1,15 @@
 package com.kite.proxy.ui.profiles
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kite.proxy.data.prefs.ProfileMeta
@@ -51,15 +57,30 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private fun copyText(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(ClipboardManager::class.java)
+    cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+private fun readClipboard(context: Context): String {
+    val cm = context.getSystemService(ClipboardManager::class.java) ?: return ""
+    val clip = cm.primaryClip ?: return ""
+    if (clip.itemCount == 0) return ""
+    return clip.getItemAt(0).text?.toString()?.trim().orEmpty()
+}
+
 @Composable
 fun ProfilesScreen() {
     val state by KiteStore.ui.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ProfileMeta?>(null) }
+    var pendingEdit by remember { mutableStateOf<ProfileMeta?>(null) }
+    var showExport by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // 文件导入：SAF 选择本地 YAML / 配置文件
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -67,15 +88,35 @@ fun ProfilesScreen() {
         scope.launch {
             busy = true
             error = null
+            status = null
             try {
                 val text = context.contentResolver.openInputStream(uri)
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: "无法读取所选文件"
                 error = KiteStore.importSource(text)
+                if (error == null) status = "已导入文件订阅"
             } catch (t: Throwable) {
                 error = "读取文件失败：${t.message ?: t.javaClass.simpleName}"
             }
             busy = false
+        }
+    }
+    // 导出全部订阅链接到 .txt
+    val exportPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        showExport = false
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = KiteStore.exportSubscriptionLinks()
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                }
+                status = "已导出订阅链接"
+            }.onFailure { t ->
+                status = "导出失败：${t.message ?: t.javaClass.simpleName}"
+            }
         }
     }
 
@@ -87,7 +128,10 @@ fun ProfilesScreen() {
                 scope.launch {
                     busy = true
                     error = KiteStore.importSource(text)
-                    if (error == null) input = ""
+                    if (error == null) {
+                        input = ""
+                        status = "扫码导入成功"
+                    }
                     busy = false
                 }
             },
@@ -134,8 +178,13 @@ fun ProfilesScreen() {
                 onClick = {
                     scope.launch {
                         busy = true
+                        error = null
+                        status = null
                         error = KiteStore.importSource(input)
-                        if (error == null) input = ""
+                        if (error == null) {
+                            input = ""
+                            status = "订阅已导入"
+                        }
                         busy = false
                     }
                 },
@@ -144,6 +193,20 @@ fun ProfilesScreen() {
             )
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KiteButton(
+                    text = "粘贴",
+                    icon = KiteIcons.Document,
+                    onClick = {
+                        val clip = readClipboard(context)
+                        if (clip.isBlank()) status = "剪贴板为空或不是文本"
+                        else {
+                            input = clip
+                            status = "已粘贴到输入框"
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    secondary = true,
+                )
                 KiteButton(
                     text = "扫码导入",
                     icon = KiteIcons.Search,
@@ -167,7 +230,21 @@ fun ProfilesScreen() {
         }
 
         Spacer(Modifier.height(16.dp))
-        SectionTitle("我的订阅 (${state.profiles.size})")
+        SectionTitle(
+            "我的订阅 (${state.profiles.size})",
+            trailing = {
+                if (state.profiles.any { KiteStore.profileUrl(it.id).isNotBlank() }) {
+                    TextButton(
+                        onClick = { showExport = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("导出链接", style = MaterialTheme.typography.labelMedium) }
+                }
+            },
+        )
+        status?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+        }
         Spacer(Modifier.height(8.dp))
 
         if (state.profiles.isEmpty()) {
@@ -181,12 +258,19 @@ fun ProfilesScreen() {
                 items(state.profiles, key = { it.id }) { profile ->
                     ProfileCard(
                         meta = profile,
+                        url = KiteStore.profileUrl(profile.id),
                         active = profile.id == SettingsStore.activeId(),
                         onActivate = { KiteStore.setActiveProfile(profile.id) },
+                        onEdit = { pendingEdit = profile },
+                        onCopyUrl = {
+                            copyText(context, "Kite 订阅链接", KiteStore.profileUrl(profile.id))
+                            status = "已复制「${profile.name}」的订阅链接"
+                        },
                         onUpdate = {
                             scope.launch {
                                 busy = true
                                 error = KiteStore.updateProfile(profile.id)
+                                if (error == null) status = "订阅已更新"
                                 busy = false
                             }
                         },
@@ -200,6 +284,52 @@ fun ProfilesScreen() {
         }
     }
 
+    pendingEdit?.let { meta ->
+        EditSubscriptionDialog(
+            meta = meta,
+            initialUrl = KiteStore.profileUrl(meta.id),
+            context = context,
+            onDismiss = { pendingEdit = null },
+            onSave = { name, url ->
+                scope.launch {
+                    busy = true
+                    error = KiteStore.editProfileUrl(meta.id, name, url)
+                    if (error == null) {
+                        pendingEdit = null
+                        status = "订阅链接已更新"
+                    }
+                    busy = false
+                }
+            },
+        )
+    }
+
+    if (showExport) {
+        AlertDialog(
+            onDismissRequest = { showExport = false },
+            title = { Text("导出订阅链接") },
+            text = { Text("选择导出方式。链接来自本机 Keystore 加密存储，导出文件为明文，请妥善保管。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.CHINA).format(Date())
+                    exportPicker.launch("kite-subscriptions-$stamp.txt")
+                }) { Text("导出为 .txt") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val text = KiteStore.exportSubscriptionLinks()
+                    if (text.lines().filter { it.startsWith("http") }.isEmpty()) {
+                        status = "没有可导出的订阅链接"
+                    } else {
+                        copyText(context, "Kite 订阅链接", text)
+                        status = "已复制全部订阅链接"
+                    }
+                    showExport = false
+                }) { Text("复制到剪贴板") }
+            },
+        )
+    }
+
     pendingDelete?.let { meta ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
@@ -209,6 +339,7 @@ fun ProfilesScreen() {
                 TextButton(onClick = {
                     KiteStore.deleteProfile(meta.id)
                     pendingDelete = null
+                    status = "已删除「${meta.name}」"
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
@@ -219,10 +350,64 @@ fun ProfilesScreen() {
 }
 
 @Composable
+private fun EditSubscriptionDialog(
+    meta: ProfileMeta,
+    initialUrl: String,
+    context: Context,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+) {
+    var name by remember { mutableStateOf(meta.name) }
+    var url by remember { mutableStateOf(initialUrl) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑订阅链接") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("订阅名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("订阅链接") },
+                    placeholder = { Text("https://example.com/sub") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    onClick = {
+                        val clip = readClipboard(context)
+                        if (clip.isNotBlank()) url = clip
+                    },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                ) { Text("从剪贴板粘贴", style = MaterialTheme.typography.labelMedium) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(name, url) }, enabled = url.isNotBlank()) { Text("保存并更新") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ProfileCard(
     meta: ProfileMeta,
+    url: String,
     active: Boolean,
     onActivate: () -> Unit,
+    onEdit: () -> Unit,
+    onCopyUrl: () -> Unit,
     onUpdate: () -> Unit,
     onDelete: () -> Unit,
     onToggleAutoUpdate: (Boolean) -> Unit,
@@ -250,6 +435,16 @@ private fun ProfileCard(
             if (active) {
                 Text("当前", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
             }
+        }
+        if (url.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                url,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         if (info != null) {
             Spacer(Modifier.height(8.dp))
@@ -296,14 +491,22 @@ private fun ProfileCard(
             onCheckedChange = onToggleAutoUpdate,
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            val actionPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             if (!active) {
-                OutlinedButton(onClick = onActivate) { Text("设为当前") }
+                TextButton(onClick = onActivate, contentPadding = actionPadding) { Text("设为当前", style = MaterialTheme.typography.labelMedium) }
             }
-            if (meta.urlEnc.isNotBlank()) {
-                OutlinedButton(onClick = onUpdate) { Text("立即更新") }
+            TextButton(onClick = onEdit, contentPadding = actionPadding) { Text("编辑链接", style = MaterialTheme.typography.labelMedium) }
+            if (url.isNotBlank()) {
+                TextButton(onClick = onCopyUrl, contentPadding = actionPadding) { Text("复制链接", style = MaterialTheme.typography.labelMedium) }
+                TextButton(onClick = onUpdate, contentPadding = actionPadding) { Text("立即更新", style = MaterialTheme.typography.labelMedium) }
             }
-            OutlinedButton(onClick = onDelete) { Text("删除") }
+            TextButton(onClick = onDelete, contentPadding = actionPadding) {
+                Text("删除", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }
