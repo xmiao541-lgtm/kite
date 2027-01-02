@@ -304,11 +304,13 @@ enum class ChipTone { OK, WARN, ERROR, IDLE }
 /** 延迟色标 */
 @Composable
 fun DelayBadge(delay: Int?) {
+    // 延迟颜色分级：绿 <200ms 优 / 黄 <500ms 一般 / 红 ≥500ms 差；超时与未测为灰
     val (text, fg, bg) = when {
         delay == null -> Triple("—", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceVariant)
         delay < 0 -> Triple("超时", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer)
-        delay < 600 -> Triple("$delay ms", MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer)
-        else -> Triple("$delay ms", MaterialTheme.colorScheme.onTertiaryContainer, MaterialTheme.colorScheme.tertiaryContainer)
+        delay < 200 -> Triple("$delay ms", MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer)
+        delay < 500 -> Triple("$delay ms", MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiaryContainer)
+        else -> Triple("$delay ms", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer)
     }
     Text(
         text = text,

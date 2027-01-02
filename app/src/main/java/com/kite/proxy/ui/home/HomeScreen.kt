@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -53,8 +54,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kite.proxy.data.prefs.ProfileMeta
+import com.kite.proxy.parser.SubscriptionInfo
 import com.kite.proxy.service.VpnState
 import com.kite.proxy.ui.KiteStore
+import com.kite.proxy.ui.LiveConn
 import com.kite.proxy.ui.components.ChipTone
 import com.kite.proxy.ui.components.DelayBadge
 import com.kite.proxy.ui.components.KiteButton
@@ -81,6 +85,7 @@ fun HomeScreen(
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onOpenNodes: () -> Unit,
+    onOpenProfiles: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenKeepAlive: () -> Unit,
     onExportDiagnostics: () -> Unit,
@@ -144,7 +149,10 @@ fun HomeScreen(
             onToggle = if (connected) onDisconnect else onConnect,
         )
 
-        // 2. 保活提示：一行轻量提示条
+        // 2. 订阅信息卡（Karing 式）：当前订阅的流量配额与到期时间
+        state.activeProfile?.let { profile -> SubscriptionCard(profile, onClick = onOpenProfiles) }
+
+        // 3. 保活提示：一行轻量提示条
         keepAliveHint?.let {
             Row(
                 modifier = Modifier
@@ -341,7 +349,15 @@ fun HomeScreen(
             }
         }
 
-        // 5. 异常态：错误容器着色 + 导出诊断
+        // 5. 实时连接迷你列表（FlClash 式）：谁在连接、走了哪个节点、用了多少流量
+        if (connected && state.liveConns.isNotEmpty()) {
+            LiveConnectionsCard(
+                conns = state.liveConns,
+                total = state.connections,
+            )
+        }
+
+        // 6. 异常态：错误容器着色 + 导出诊断
         val errorState = state.vpnState as? VpnState.Error
         if (errorState != null) {
             KiteCard(container = MaterialTheme.colorScheme.errorContainer) {
@@ -533,6 +549,169 @@ private fun PowerButton(connected: Boolean, connecting: Boolean, onClick: () -> 
                 contentDescription = null,
                 tint = iconTint,
                 modifier = Modifier.size(32.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionCard(profile: ProfileMeta, onClick: () -> Unit) {
+    val info = remember(profile.userInfo) { SubscriptionInfo.fromJson(profile.userInfo) }
+    val dayFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA) }
+    KiteCard(padding = 0.dp, onClick = onClick) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            KiteIconBadge(KiteIcons.Subscription, size = 38.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    profile.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    if (profile.nodeCount > 0) "当前订阅 · ${profile.nodeCount} 个节点" else "当前订阅",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            KiteIcon(
+                KiteIcons.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        if (info != null && (info.total > 0 || info.expire > 0)) {
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
+                if (info.total > 0) {
+                    val barColor = when {
+                        info.expired || info.usagePercent >= 0.9f -> MaterialTheme.colorScheme.error
+                        info.usagePercent >= 0.7f -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "已用 ${Formatters.bytes(info.used)} / ${Formatters.bytes(info.total)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "${(info.usagePercent * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = barColor,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { info.usagePercent },
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                        color = barColor,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    )
+                }
+                if (info.expire > 0) {
+                    Spacer(if (info.total > 0) Modifier.height(8.dp) else Modifier.height(2.dp))
+                    val days = (info.expire * 1000L - System.currentTimeMillis()) / 86_400_000L
+                    Text(
+                        if (info.expired) "已于 ${dayFmt.format(java.util.Date(info.expire * 1000L))} 到期，请续费后更新订阅"
+                        else "到期 ${dayFmt.format(java.util.Date(info.expire * 1000L))} · 剩余 $days 天",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (info.expired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveConnectionsCard(conns: List<LiveConn>, total: Int) {
+    KiteCard {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("实时连接", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "共 $total 条 · 按流量排序",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        conns.take(6).forEachIndexed { i, c ->
+            if (i > 0) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(vertical = 7.dp),
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        c.host.ifBlank { "未知目标" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(1.dp))
+                    val ruleLabel = when {
+                        c.chain.isNotBlank() && c.rule.isNotBlank() -> "${c.rule} → ${c.chain}"
+                        c.chain.isNotBlank() -> c.chain
+                        c.rule.isNotBlank() -> c.rule
+                        else -> ""
+                    }
+                    if (ruleLabel.isNotBlank()) {
+                        Text(
+                            ruleLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "↓${Formatters.bytes(c.down)} ↑${Formatters.bytes(c.up)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (conns.size > 6) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "仅显示流量前 6 条连接",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

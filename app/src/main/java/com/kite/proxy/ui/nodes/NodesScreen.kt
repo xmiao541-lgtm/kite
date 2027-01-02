@@ -46,6 +46,7 @@ import com.kite.proxy.ui.components.KiteChip
 import com.kite.proxy.ui.components.KiteEmptyState
 import com.kite.proxy.ui.components.KiteIconBadge
 import com.kite.proxy.ui.components.KiteTextField
+import com.kite.proxy.ui.components.RegionFlags
 import com.kite.proxy.ui.components.SectionTitle
 import com.kite.proxy.ui.components.StatusChip
 import com.kite.proxy.ui.theme.KiteColors
@@ -424,6 +425,7 @@ private fun NodeRow(
     onLongClick: () -> Unit,
 ) {
     val shape = squircle(KiteColors.BlockCorner)
+    val flag = remember(name) { RegionFlags.detect(name) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -434,22 +436,39 @@ private fun NodeRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(
-                name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (type.isNotBlank()) {
-                Spacer(Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (flag != null) {
+                    Text(flag, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                    Spacer(Modifier.width(5.dp))
+                }
                 Text(
-                    type.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (type.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        type.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(squircle(6.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)
+                                else MaterialTheme.colorScheme.surfaceContainerHighest
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
         Spacer(Modifier.width(8.dp))

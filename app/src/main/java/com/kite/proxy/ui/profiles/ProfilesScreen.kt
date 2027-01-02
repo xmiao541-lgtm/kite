@@ -1,5 +1,7 @@
 package com.kite.proxy.ui.profiles
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,6 +60,24 @@ fun ProfilesScreen() {
     var busy by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ProfileMeta?>(null) }
+    val context = LocalContext.current
+    // 文件导入：SAF 选择本地 YAML / 配置文件
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true
+            error = null
+            try {
+                val text = context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: "无法读取所选文件"
+                error = KiteStore.importSource(text)
+            } catch (t: Throwable) {
+                error = "读取文件失败：${t.message ?: t.javaClass.simpleName}"
+            }
+            busy = false
+        }
+    }
 
     if (showScanner) {
         QrScanScreen(
@@ -93,7 +114,7 @@ fun ProfilesScreen() {
         Spacer(Modifier.height(12.dp))
         CollapsibleCard(
             title = "添加订阅",
-            summary = "链接 / YAML / 扫码",
+            summary = "链接 / YAML / 文件 / 扫码",
             defaultExpanded = state.profiles.isEmpty(),
             icon = KiteIcons.Subscription,
         ) {
@@ -107,25 +128,34 @@ fun ProfilesScreen() {
                 maxLines = 6,
             )
             Spacer(Modifier.height(8.dp))
+            KiteButton(
+                text = if (busy) "导入中…" else "导入并设为当前",
+                icon = KiteIcons.Download,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        error = KiteStore.importSource(input)
+                        if (error == null) input = ""
+                        busy = false
+                    }
+                },
+                enabled = !busy && input.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KiteButton(
-                    text = if (busy) "导入中…" else "导入并设为当前",
-                    icon = KiteIcons.Download,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            error = KiteStore.importSource(input)
-                            if (error == null) input = ""
-                            busy = false
-                        }
-                    },
-                    enabled = !busy && input.isNotBlank(),
-                    modifier = Modifier.weight(1.6f),
-                )
                 KiteButton(
                     text = "扫码导入",
                     icon = KiteIcons.Search,
                     onClick = { showScanner = true },
+                    modifier = Modifier.weight(1f),
+                    secondary = true,
+                )
+                KiteButton(
+                    text = "文件导入",
+                    icon = KiteIcons.Document,
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    enabled = !busy,
                     modifier = Modifier.weight(1f),
                     secondary = true,
                 )
@@ -144,7 +174,7 @@ fun ProfilesScreen() {
             KiteEmptyState(
                 title = "还没有订阅",
                 icon = KiteIcons.Subscription,
-                body = "在上方粘贴机场订阅链接、扫码或导入 Clash 配置。Kite 只提取节点，DNS、TUN 与分流规则由客户端自控生成。",
+                body = "在上方粘贴机场订阅链接、导入本地配置文件或扫码。Kite 只提取节点，DNS、TUN 与分流规则由客户端自控生成。",
             )
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -215,6 +215,7 @@ private fun KiteAppContent(
                     onConnect = onConnect,
                     onDisconnect = onDisconnect,
                     onOpenNodes = { tab = 1 },
+                    onOpenProfiles = { tab = 2 },
                     onOpenSettings = { tab = 3 },
                     onOpenKeepAlive = { KeepAliveHelper.requestIgnoreBattery(context) },
                     onExportDiagnostics = exportDiagnostics,

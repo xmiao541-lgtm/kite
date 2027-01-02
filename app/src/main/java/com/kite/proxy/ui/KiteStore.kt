@@ -42,6 +42,18 @@ data class NodeItem(
 
 data class ProfileUpdateResult(val error: String?, val changed: Boolean)
 
+/** 一条实时连接（来自内核 /connections）：host 优先，缺省时用目标 IP；chain 为实际出口节点 */
+data class LiveConn(
+    val host: String,
+    val network: String,
+    val rule: String,
+    val chain: String,
+    val up: Long,
+    val down: Long,
+) {
+    val total: Long get() = up + down
+}
+
 /** 策略组（Clash proxy-group）：type 为内核返回的 Selector / URLTest / Fallback / LoadBalance / Relay */
 data class GroupItem(
     val name: String,
@@ -72,6 +84,8 @@ data class KiteUiState(
     val speedHistory: List<Int> = emptyList(),
     val upHistory: List<Int> = emptyList(),
     val connectedAt: Long = 0,
+    val liveConns: List<LiveConn> = emptyList(),
+    val activeProfile: ProfileMeta? = null,
     val profiles: List<ProfileMeta> = emptyList(),
     val coreVersion: String = "",
     val coreLog: List<String> = emptyList(),
@@ -173,6 +187,8 @@ object KiteStore {
                     speedHistory = emptyList(),
                     upHistory = emptyList(),
                     connectedAt = 0,
+                    liveConns = emptyList(),
+                    activeProfile = SettingsStore.list().firstOrNull { it.id == SettingsStore.activeId() },
                     coreVersion = "",
                     coreLog = coreLog,
                     profiles = SettingsStore.list(),
@@ -193,6 +209,23 @@ object KiteStore {
         val now = synchronized(delayLock) { delayMap.toMap() }
 
         val layout = readLayout(ctx)
+        // 实时连接：按累计流量取前 8 条，供首页迷你列表展示
+        val connArr = conns?.optJSONArray("connections")
+        val liveConns = if (connArr != null) {
+            (0 until connArr.length()).mapNotNull { i ->
+                val c = connArr.optJSONObject(i) ?: return@mapNotNull null
+                val md = c.optJSONObject("metadata")
+                val host = md?.optString("host").orEmpty()
+                LiveConn(
+                    host = host.ifBlank { md?.optString("destinationIP").orEmpty() },
+                    network = md?.optString("network").orEmpty(),
+                    rule = c.optString("rule"),
+                    chain = c.optJSONArray("chains")?.optString(0).orEmpty(),
+                    up = c.optLong("upload"),
+                    down = c.optLong("download"),
+                )
+            }.sortedByDescending { it.total }.take(8)
+        } else emptyList()
         _ui.update { prev ->
             var nodes = emptyList<NodeItem>()
             var current = ""
@@ -273,6 +306,8 @@ object KiteStore {
                 speedHistory = history,
                 upHistory = upHist,
                 connectedAt = connectedAt,
+                liveConns = liveConns,
+                activeProfile = SettingsStore.list().firstOrNull { it.id == SettingsStore.activeId() },
                 coreVersion = state.version,
                 coreLog = coreLog,
                 profiles = SettingsStore.list(),
